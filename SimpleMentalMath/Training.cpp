@@ -2,20 +2,97 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 #include <numeric>
 
 namespace smm {
 
 namespace {
+
 int ClampDifficulty(int difficulty) {
-    return std::max(1, std::min(5, difficulty));
+    return std::max(1, std::min(kMaxDifficulty, difficulty));
+}
+
+int ClampDigits(int digits) {
+    return std::max(1, std::min(kMaxDigits, digits));
 }
 
 int RandomInt(std::mt19937& random, int minimum, int maximum) {
-    std::uniform_int_distribution<int> distribution(minimum, maximum);
-    return distribution(random);
+    return std::uniform_int_distribution<int>(minimum, maximum)(random);
 }
+
+bool Chance(std::mt19937& random, double probability) {
+    return std::uniform_real_distribution<double>(0.0, 1.0)(random) < probability;
+}
+
+// A number with exactly `digits` digits. Each digit is drawn from the top of
+// the range with probability `bias`, which makes the arithmetic harder.
+int BiasedNumber(std::mt19937& random, int digits, double bias, int lowDigit) {
+    int value = 0;
+    for (int position = 0; position < digits; ++position) {
+        const int low = position == 0 ? std::max(1, lowDigit) : lowDigit;
+        int digit = RandomInt(random, low, 9);
+        if (bias > 0.0 && Chance(random, bias)) digit = RandomInt(random, std::max(low, 7), 9);
+        value = value * 10 + digit;
+    }
+    return value;
+}
+
+// Two `digits`-digit numbers whose sum carries at each position with
+// probability `bias`.
+void BiasedPair(std::mt19937& random, int digits, double bias, int& first, int& second) {
+    first = 0;
+    second = 0;
+    int carry = 0;
+    int place = 1;
+    for (int position = 0; position < digits; ++position) {
+        const int low = position == digits - 1 ? 1 : 0;
+        int a = RandomInt(random, low, 9);
+        int b = RandomInt(random, low, 9);
+        if (Chance(random, bias)) {
+            // A zero cannot start a carry, so it is redrawn when one is wanted.
+            if (10 - carry - a > 9) a = RandomInt(random, std::max(low, 1), 9);
+            const int needed = 10 - carry - a; // smallest partner that produces a carry
+            if (needed <= 9) b = RandomInt(random, std::max(needed, low), 9);
+        }
+        carry = (a + b + carry) / 10;
+        first += a * place;
+        second += b * place;
+        place *= 10;
+    }
+}
+
+// first - second = result, all with `digits` digits, borrowing at each
+// position with probability `bias`. The pair is built as an addition
+// (first = second + result), where each carry is a borrow in the subtraction.
+void BiasedDifference(std::mt19937& random, int digits, double bias, int& first, int& second, int& result) {
+    second = 0;
+    result = 0;
+    int carry = 0;
+    int place = 1;
+    for (int position = 0; position < digits; ++position) {
+        const bool top = position == digits - 1;
+        int b = top ? RandomInt(random, 1, 8) : RandomInt(random, 0, 9);
+        int r = RandomInt(random, top ? 1 : 0, 9);
+        if (!top && Chance(random, bias)) {
+            // A zero cannot start a borrow, so it is redrawn when one is wanted.
+            if (10 - carry - b > 9) b = RandomInt(random, 1, 9);
+            const int needed = 10 - carry - b;
+            if (needed <= 9) r = RandomInt(random, needed, 9);
+        }
+        carry = (b + r + carry) / 10;
+        if (top && carry > 0) {
+            // Keep the minuend within `digits` digits: nothing carries out of the top position.
+            b = RandomInt(random, 1, 8 - carry);
+            r = RandomInt(random, 1, 9 - b - carry);
+            carry = 0;
+        }
+        second += b * place;
+        result += r * place;
+        place *= 10;
+    }
+    first = second + result;
+}
+
 } // namespace
 
 const char* OperationSymbol(Operation operation) {
@@ -46,96 +123,94 @@ std::string Question::Expression() const {
     return std::to_string(left) + " " + OperationSymbol(operation) + " " + std::to_string(right);
 }
 
-Question QuestionGenerator::Generate(Operation operation, int difficulty) {
+Question QuestionGenerator::Generate(Operation operation, int difficulty, int digits) {
     difficulty = ClampDifficulty(difficulty);
     if (operation == Operation::Mixed) {
         operation = static_cast<Operation>(RandomInt(random_, 1, 7));
     }
+    const int size = std::min(digits > 0 ? ClampDigits(digits) : LadderDigits(difficulty),
+        MaxDigits(operation));
+    const double bias = CarryBias(difficulty);
 
     Question question;
     question.operation = operation;
     question.difficulty = difficulty;
+    question.digits = size;
 
-    if (operation == Operation::Addition || operation == Operation::Subtraction) {
-        static const int minimum[] = { 0, 1, 10, 100, 1000, 10000 };
-        static const int maximum[] = { 0, 10, 99, 999, 9999, 99999 };
-        question.left = RandomInt(random_, minimum[difficulty], maximum[difficulty]);
-        question.right = RandomInt(random_, minimum[difficulty], maximum[difficulty]);
-        if (operation == Operation::Subtraction && question.right > question.left) {
-            std::swap(question.left, question.right);
-        }
-        question.answer = operation == Operation::Addition
-            ? question.left + question.right
-            : question.left - question.right;
+    switch (operation) {
+    case Operation::Addition:
+        BiasedPair(random_, size, bias, question.left, question.right);
+        question.answer = question.left + question.right;
+        return question;
+    case Operation::Subtraction: {
+        int result = 0;
+        BiasedDifference(random_, size, bias, question.left, question.right, result);
+        question.answer = result;
         return question;
     }
-
-    if (operation == Operation::Multiplication) {
-        static const int leftMin[] = { 0, 2, 10, 10, 100, 100 };
-        static const int leftMax[] = { 0, 9, 25, 99, 999, 999 };
-        static const int rightMin[] = { 0, 2, 2, 3, 3, 10 };
-        static const int rightMax[] = { 0, 9, 9, 12, 20, 99 };
-        question.left = RandomInt(random_, leftMin[difficulty], leftMax[difficulty]);
-        question.right = RandomInt(random_, rightMin[difficulty], rightMax[difficulty]);
+    case Operation::Multiplication: {
+        const int low = size == 1 ? 2 : 1;
+        question.left = BiasedNumber(random_, size, bias, low);
+        question.right = BiasedNumber(random_, std::max(1, size - 1), bias, low);
         question.answer = question.left * question.right;
         return question;
     }
-
-    if (operation == Operation::Square) {
-        static const int minimum[] = { 0, 2, 10, 20, 30, 50 };
-        static const int maximum[] = { 0, 9, 20, 40, 60, 99 };
-        question.left = RandomInt(random_, minimum[difficulty], maximum[difficulty]);
-        question.right = 0;
-        question.answer = question.left * question.left;
+    case Operation::Division: {
+        const int low = size == 1 ? 2 : 1;
+        question.right = BiasedNumber(random_, std::max(1, size - 1), bias, low);
+        question.answer = BiasedNumber(random_, size, bias, low);
+        question.left = question.right * question.answer;
         return question;
     }
-
-    if (operation == Operation::SquareRoot) {
-        static const int rootMin[] = { 0, 4, 8, 12, 18, 30 };
-        static const int rootMax[] = { 0, 10, 16, 25, 40, 60 };
-        const int root = RandomInt(random_, rootMin[difficulty], rootMax[difficulty]);
+    case Operation::Square:
+        question.left = BiasedNumber(random_, size, bias, size == 1 ? 2 : 1);
+        question.answer = question.left * question.left;
+        return question;
+    case Operation::SquareRoot: {
+        const int root = BiasedNumber(random_, size, bias, size == 1 ? 2 : 1);
         question.right = root;
         question.answer = root;
         question.left = root * root;
         return question;
     }
-
-    if (operation == Operation::Percentage) {
-        static const int percentMin[] = { 0, 5, 10, 12, 20, 25 };
-        static const int percentMax[] = { 0, 20, 25, 40, 60, 90 };
-        static const int baseMin[] = { 0, 20, 40, 80, 120, 200 };
-        static const int baseMax[] = { 0, 50, 120, 250, 400, 900 };
-        const int percent = RandomInt(random_, percentMin[difficulty], percentMax[difficulty]);
-        // Keep the answer whole: the base is a multiple of 100 / gcd(percent, 100).
+    case Operation::Percentage: {
+        static const int easy[] = { 5, 10, 15, 20, 25, 50 };
+        static const int all[] = { 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95 };
+        static const int awkward[] = { 15, 25, 35, 45, 55, 65, 75, 85, 95 };
+        int percent = 0;
+        if (size == 1) percent = easy[RandomInt(random_, 0, 5)];
+        else if (Chance(random_, bias)) percent = awkward[RandomInt(random_, 0, 8)];
+        else percent = all[RandomInt(random_, 0, 18)];
+        // The base is one digit longer than the size and a multiple of
+        // 100 / gcd(percent, 100), so the answer is always a whole number.
         const int step = 100 / std::gcd(percent, 100);
-        const int lowest = (baseMin[difficulty] + step - 1) / step;
-        const int highest = std::max(lowest, baseMax[difficulty] / step);
+        int lowest = 1;
+        for (int index = 0; index < size; ++index) lowest *= 10;
+        int base = BiasedNumber(random_, size + 1, bias, 1);
+        base -= base % step;
+        if (base < lowest) base = ((lowest + step - 1) / step) * step;
         question.left = percent;
-        question.right = RandomInt(random_, lowest, highest) * step;
-        question.answer = percent * question.right / 100;
+        question.right = base;
+        question.answer = percent * base / 100;
         return question;
     }
-
-    static const int divisorMin[] = { 0, 2, 2, 3, 5, 10 };
-    static const int divisorMax[] = { 0, 9, 12, 20, 30, 99 };
-    static const int quotientMin[] = { 0, 2, 10, 10, 100, 100 };
-    static const int quotientMax[] = { 0, 9, 25, 99, 999, 999 };
-    question.right = RandomInt(random_, divisorMin[difficulty], divisorMax[difficulty]);
-    question.answer = RandomInt(random_, quotientMin[difficulty], quotientMax[difficulty]);
-    question.left = question.right * question.answer;
-    return question;
+    default:
+        return question;
+    }
 }
 
 void TrainingSession::Reset(const TrainingSettings& settings) {
     settings_ = settings;
     settings_.difficulty = ClampDifficulty(settings_.difficulty);
+    settings_.digits = std::max(0, std::min(kMaxDigits, settings_.digits));
     settings_.questionCount = std::max(1, settings_.questionCount);
     settings_.sprintSeconds = std::max(10, settings_.sprintSeconds);
     reviewQuestions_.clear();
     attempts_.clear();
     reviewIndex_ = 0;
-    adaptiveSkill_ = static_cast<double>(settings_.difficulty);
-    currentDifficulty_ = settings_.difficulty;
+    ladderDifficulty_ = settings_.difficulty;
+    adaptiveSkill_ = static_cast<double>(ladderDifficulty_);
+    currentDifficulty_ = ladderDifficulty_;
     answered_ = 0;
     correct_ = 0;
     retries_ = 0;
@@ -151,7 +226,14 @@ void TrainingSession::Reset(const TrainingSettings& settings) {
 
 void TrainingSession::Start(const TrainingSettings& settings) {
     Reset(settings);
-    currentQuestion_ = generator_.Generate(settings_.operation, currentDifficulty_);
+    if (settings_.digits > 0) {
+        // A fixed digit count replaces the ladder: fixed difficulty, no adaptation.
+        settings_.mode = TrainingMode::Fixed;
+        currentDifficulty_ = DifficultyForDigits(settings_.digits);
+        settings_.difficulty = currentDifficulty_;
+        adaptiveSkill_ = currentDifficulty_;
+    }
+    currentQuestion_ = generator_.Generate(settings_.operation, currentDifficulty_, settings_.digits);
 }
 
 void TrainingSession::StartReview(const std::vector<Question>& questions) {
@@ -194,6 +276,7 @@ AnswerResult TrainingSession::SubmitAnswer(int answer, double elapsedSeconds) {
             ? 4 + currentQuestion_.difficulty * 4
             : 6 + currentQuestion_.difficulty * 3;
         const int comboXp = firstTry ? std::min(5, streak_ / 3) * 2 : 0;
+        // Harder questions deserve more time before they count as fast.
         const int speedXp = firstTry
             && elapsedSeconds <= 1.5 + 1.2 * currentQuestion_.difficulty ? 3 : 0;
         result.xpGained = firstTry ? baseXp + comboXp + speedXp
@@ -202,10 +285,10 @@ AnswerResult TrainingSession::SubmitAnswer(int answer, double elapsedSeconds) {
         xpEarned_ += result.xpGained;
         if (settings_.mode == TrainingMode::Adaptive
             || settings_.mode == TrainingMode::Continuous) {
-            const double fastLimit = 1.6 + 1.1 * currentQuestion_.difficulty;
+            const double fastLimit = 1.5 + 1.2 * currentQuestion_.difficulty;
             const double steadyLimit = 3.5 + 2.0 * currentQuestion_.difficulty;
             adaptiveSkill_ += firstTry
-                ? (elapsedSeconds < fastLimit ? 0.34 : (elapsedSeconds < steadyLimit ? 0.22 : 0.12))
+                ? (elapsedSeconds < fastLimit ? 0.22 : (elapsedSeconds < steadyLimit ? 0.15 : 0.09))
                 : 0.04;
         }
     } else {
@@ -217,14 +300,14 @@ AnswerResult TrainingSession::SubmitAnswer(int answer, double elapsedSeconds) {
         }
         if (settings_.mode == TrainingMode::Adaptive
             || settings_.mode == TrainingMode::Continuous) {
-            adaptiveSkill_ -= 0.24;
+            adaptiveSkill_ -= 0.22;
         }
     }
     xpDelta_ += result.xpDelta;
 
     if (settings_.mode == TrainingMode::Adaptive
         || settings_.mode == TrainingMode::Continuous) {
-        adaptiveSkill_ = std::max(1.0, std::min(5.0, adaptiveSkill_));
+        adaptiveSkill_ = std::max(1.0, std::min(static_cast<double>(kMaxDifficulty), adaptiveSkill_));
         currentDifficulty_ = std::max(1,
             std::min(difficultyCap_, static_cast<int>(std::lround(adaptiveSkill_))));
     }
@@ -266,7 +349,7 @@ void TrainingSession::Advance() {
         ++reviewIndex_;
         currentQuestion_ = reviewQuestions_[reviewIndex_];
     } else {
-        currentQuestion_ = generator_.Generate(settings_.operation, currentDifficulty_);
+        currentQuestion_ = generator_.Generate(settings_.operation, currentDifficulty_, settings_.digits);
     }
 }
 
@@ -277,11 +360,33 @@ void TrainingSession::SetOperation(Operation operation) {
 void TrainingSession::SetDifficulty(int difficulty) {
     const int clamped = ClampDifficulty(difficulty);
     settings_.difficulty = clamped;
+    settings_.digits = 0;
+    ladderDifficulty_ = clamped;
     currentDifficulty_ = clamped;
     adaptiveSkill_ = clamped;
     if (settings_.mode == TrainingMode::Continuous || settings_.mode == TrainingMode::Fixed) {
         settings_.mode = TrainingMode::Fixed;
     }
+}
+
+void TrainingSession::SetDigits(int digits) {
+    const int clamped = std::max(0, std::min(kMaxDigits, digits));
+    if (clamped > 0) {
+        if (settings_.digits == 0) {
+            // Remember where the ladder was, so "auto" can return to it.
+            ladderDifficulty_ = currentDifficulty_;
+            adaptiveBeforeDigits_ = settings_.mode == TrainingMode::Continuous;
+        }
+        settings_.digits = clamped;
+        settings_.mode = TrainingMode::Fixed;
+        currentDifficulty_ = DifficultyForDigits(clamped);
+    } else {
+        settings_.digits = 0;
+        currentDifficulty_ = ladderDifficulty_;
+        if (adaptiveBeforeDigits_) settings_.mode = TrainingMode::Continuous;
+    }
+    settings_.difficulty = currentDifficulty_;
+    adaptiveSkill_ = currentDifficulty_;
 }
 
 void TrainingSession::SetDifficultyCap(int cap) {
@@ -292,6 +397,7 @@ void TrainingSession::SetDifficultyCap(int cap) {
 }
 
 void TrainingSession::EnableAdaptive() {
+    settings_.digits = 0;
     if (settings_.mode == TrainingMode::Fixed) settings_.mode = TrainingMode::Continuous;
 }
 
@@ -335,8 +441,36 @@ float LevelInfo::Fraction() const {
     return needed > 0 ? std::max(0.0f, std::min(1.0f, static_cast<float>(XpInLevel()) / needed)) : 1.0f;
 }
 
+int LadderDigits(int difficulty) {
+    static const int digits[] = { 0, 1, 2, 3, 4, 5, 5, 6, 6 };
+    return digits[ClampDifficulty(difficulty)];
+}
+
+double CarryBias(int difficulty) {
+    static const double bias[] = { 0.0, 0.0, 0.0, 0.35, 0.35, 0.5, 0.7, 0.7, 1.0 };
+    return bias[ClampDifficulty(difficulty)];
+}
+
+int MaxDigits(Operation operation) {
+    switch (operation) {
+    case Operation::Multiplication:
+    case Operation::Division:
+        return 5; // keeps every product inside a 32-bit integer
+    case Operation::Square:
+    case Operation::SquareRoot:
+        return 4;
+    default:
+        return kMaxDigits;
+    }
+}
+
+int DifficultyForDigits(int digits) {
+    static const int level[] = { 0, 1, 2, 3, 4, 5, 7 };
+    return level[ClampDigits(digits)];
+}
+
 int RequiredLevelForDifficulty(int difficulty) {
-    static const int levels[] = { 0, 1, 1, 3, 6, 12 };
+    static const int levels[] = { 0, 1, 1, 3, 6, 10, 15, 21, 28 };
     return levels[ClampDifficulty(difficulty)];
 }
 
@@ -346,7 +480,7 @@ bool IsDifficultyUnlocked(int difficulty, int level) {
 
 int DifficultyCap(int level) {
     int cap = 1;
-    for (int difficulty = 1; difficulty <= 5; ++difficulty) {
+    for (int difficulty = 1; difficulty <= kMaxDifficulty; ++difficulty) {
         if (IsDifficultyUnlocked(difficulty, level)) cap = difficulty;
     }
     return cap;

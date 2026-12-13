@@ -123,7 +123,8 @@ bool App::Initialize(SDL_Window* window, const std::string& databasePath, float 
         ? TrainingMode::Fixed : TrainingMode::Continuous;
     configuration_.operation = static_cast<Operation>(
         std::clamp(database_.GetSetting("operation", 0), 0, 7));
-    configuration_.difficulty = std::clamp(database_.GetSetting("difficulty", 1), 1, 5);
+    configuration_.difficulty = std::clamp(database_.GetSetting("difficulty", 1), 1, kMaxDifficulty);
+    configuration_.digits = std::clamp(database_.GetSetting("digits", 0), 0, kMaxDigits);
     autoJudge_ = database_.GetSetting("auto_judge", 1) != 0;
 
     session_.Start(configuration_);
@@ -152,6 +153,7 @@ void App::Shutdown() {
     database_.SetSetting("operation", static_cast<int>(configuration_.operation));
     database_.SetSetting("difficulty", session_.currentDifficulty());
     database_.SetSetting("adaptive", configuration_.mode == TrainingMode::Continuous ? 1 : 0);
+    database_.SetSetting("digits", configuration_.digits);
     database_.SetSetting("auto_judge", autoJudge_ ? 1 : 0);
     database_.SetSetting("dark", dark_ ? 1 : 0);
     database_.Close();
@@ -377,7 +379,7 @@ void App::RenderHeader(const Layout& layout) {
     if (popupOpen_) {
         ImGui::SetNextWindowPos(ImVec2(x + layout.width, tabTop + tabHeight + 8.0f * s),
             ImGuiCond_Always, ImVec2(1.0f, 0.0f));
-        ImGui::SetNextWindowSizeConstraints(ImVec2(340.0f * s, 0.0f), ImVec2(340.0f * s, FLT_MAX));
+        ImGui::SetNextWindowSizeConstraints(ImVec2(360.0f * s, 0.0f), ImVec2(360.0f * s, FLT_MAX));
     }
     const bool popupNow = ImGui::BeginPopup(kSettingsPopup);
     if (popupNow) {
@@ -394,58 +396,93 @@ void App::RenderHeader(const Layout& layout) {
 void App::RenderSettings() {
     const float s = uiScale_;
     const float gap = ImGui::GetStyle().ItemSpacing.x;
-    const float content = ImGui::GetContentRegionAvail().x;
+    const float labelWidth = 52.0f * s;
+    const float chipHeight = 34.0f * s;
+    const float chipsX = ImGui::GetStyle().WindowPadding.x + labelWidth + gap;
+    const float chipsWidth = ImGui::GetContentRegionAvail().x - labelWidth - gap;
+    const float cell4 = (chipsWidth - gap * 3.0f) / 4.0f;
+    const float cell5 = (chipsWidth - gap * 4.0f) / 5.0f;
+    const float cell2 = (chipsWidth - gap) * 0.5f;
 
     const auto chip = [&](const char* label, bool selected, float width) {
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
+            ImVec2(6.0f * s, (chipHeight - ImGui::GetFontSize()) * 0.5f));
         ImGui::PushStyleColor(ImGuiCol_Button, selected ? palette_.accent : palette_.surfaceHover);
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
             selected ? palette_.accent : Mix(palette_.surfaceHover, palette_.accentSoft, 0.5f));
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, selected ? palette_.accent : palette_.accentSoft);
         ImGui::PushStyleColor(ImGuiCol_Text, selected ? palette_.onAccent : palette_.inkSoft);
-        const bool clicked = ImGui::Button(label, ImVec2(width, 34.0f * s));
+        const bool clicked = ImGui::Button(label, ImVec2(width, chipHeight));
         ImGui::PopStyleColor(4);
+        ImGui::PopStyleVar();
         return clicked;
+    };
+    // Each group is a label on the left and one or two rows of chips on the right.
+    const auto groupBegin = [&](const char* label) {
+        const float top = ImGui::GetCursorPosY();
+        ImGui::SetCursorPosY(top + (chipHeight - ImGui::GetTextLineHeight()) * 0.5f);
+        ImGui::TextDisabled("%s", label);
+        return top;
+    };
+    const auto place = [&](float top, int column, int row, float cell) {
+        ImGui::SetCursorPos(ImVec2(chipsX + column * (cell + gap), top + row * (chipHeight + gap)));
+    };
+    const auto groupEnd = [&](float top, int rows) {
+        ImGui::SetCursorPosY(top + rows * (chipHeight + gap) + 2.0f * s);
     };
 
     static const char* const operations[8] = {
         u8"综合", u8"加法", u8"减法", u8"乘法", u8"除法", u8"平方", u8"开方", u8"百分比"
     };
-    ImGui::TextDisabled(u8"题型");
-    const float quarter = (content - gap * 3.0f) / 4.0f;
+    float top = groupBegin(u8"题型");
     for (int index = 0; index < 8; ++index) {
-        if (index % 4 != 0) ImGui::SameLine();
-        if (chip(operations[index], static_cast<int>(configuration_.operation) == index, quarter)) {
+        place(top, index % 4, index / 4, cell4);
+        if (chip(operations[index], static_cast<int>(configuration_.operation) == index, cell4)) {
             SetOperation(static_cast<Operation>(index));
         }
     }
+    groupEnd(top, 2);
 
-    ImGui::Dummy(ImVec2(0.0f, 2.0f * s));
-    ImGui::TextDisabled(u8"难度");
-    const float sixth = (content - gap * 5.0f) / 6.0f;
     const bool adaptive = configuration_.mode == TrainingMode::Continuous;
-    if (chip(u8"智能", adaptive, sixth)) SetAdaptive(true);
-    for (int difficulty = 1; difficulty <= 5; ++difficulty) {
-        ImGui::SameLine();
+    const bool onLadder = configuration_.digits == 0;
+    top = groupBegin(u8"难度");
+    place(top, 0, 0, cell5);
+    if (chip(u8"智能", adaptive, cell5)) SetAdaptive(true);
+    for (int level = 1; level <= kMaxDifficulty; ++level) {
         char label[8];
-        std::snprintf(label, sizeof(label), "%d", difficulty);
-        const bool selected = !adaptive && configuration_.difficulty == difficulty;
-        if (chip(label, selected, sixth)) SetDifficulty(difficulty);
+        std::snprintf(label, sizeof(label), "%d", level);
+        place(top, level % 5, level / 5, cell5);
+        if (chip(label, onLadder && !adaptive && configuration_.difficulty == level, cell5)) {
+            SetDifficulty(level);
+        }
     }
+    groupEnd(top, 2);
 
-    ImGui::Dummy(ImVec2(0.0f, 2.0f * s));
-    ImGui::TextDisabled(u8"判定");
-    const float half = (content - gap) * 0.5f;
-    if (chip(u8"输满自动判断", autoJudge_, half)) SetAutoJudge(true);
-    ImGui::SameLine();
-    if (chip(u8"回车提交", !autoJudge_, half)) SetAutoJudge(false);
+    top = groupBegin(u8"位数");
+    place(top, 0, 0, cell4);
+    if (chip(u8"自动", onLadder, cell4)) SetDigits(0);
+    for (int digits = 1; digits <= kMaxDigits; ++digits) {
+        char label[8];
+        std::snprintf(label, sizeof(label), "%d", digits);
+        place(top, digits % 4, digits / 4, cell4);
+        if (chip(label, configuration_.digits == digits, cell4)) SetDigits(digits);
+    }
+    groupEnd(top, 2);
 
-    ImGui::Dummy(ImVec2(0.0f, 2.0f * s));
-    ImGui::TextDisabled(u8"外观");
-    if (chip(u8"浅色", !dark_, half)) SetDark(false);
-    ImGui::SameLine();
-    if (chip(u8"深色", dark_, half)) SetDark(true);
+    top = groupBegin(u8"判定");
+    place(top, 0, 0, cell2);
+    if (chip(u8"自动判断", autoJudge_, cell2)) SetAutoJudge(true);
+    place(top, 1, 0, cell2);
+    if (chip(u8"回车提交", !autoJudge_, cell2)) SetAutoJudge(false);
+    groupEnd(top, 1);
 
-    ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
+    top = groupBegin(u8"外观");
+    place(top, 0, 0, cell2);
+    if (chip(u8"浅色", !dark_, cell2)) SetDark(false);
+    place(top, 1, 0, cell2);
+    if (chip(u8"深色", dark_, cell2)) SetDark(true);
+    groupEnd(top, 1);
+
     ImGui::TextDisabled(u8"切换后从下一题生效");
 }
 
@@ -597,7 +634,8 @@ void App::RenderPractice(const Layout& layout) {
     const float bodyLine = bodySize * 1.36f;
     const float contextTop = baseline - size * 0.74f - 22.0f * s - bodyLine + lift;
     char context[64];
-    std::snprintf(context, sizeof(context), u8" · 难度 %d", question.difficulty);
+    if (configuration_.digits > 0) std::snprintf(context, sizeof(context), u8" · %d 位", question.digits);
+    else std::snprintf(context, sizeof(context), u8" · 难度 %d", question.difficulty);
     const char* operationName = OperationName(question.operation);
     const float nameWidth = TextWidth(fonts_.body, bodySize, operationName);
     const float contextWidth = TextWidth(fonts_.body, bodySize, context);
@@ -883,17 +921,34 @@ void App::SetOperation(Operation operation) {
 }
 
 void App::SetDifficulty(int difficulty) {
-    configuration_.difficulty = std::clamp(difficulty, 1, 5);
+    configuration_.difficulty = std::clamp(difficulty, 1, kMaxDifficulty);
+    configuration_.digits = 0;
     configuration_.mode = TrainingMode::Fixed;
     session_.SetDifficulty(configuration_.difficulty);
     database_.SetSetting("difficulty", configuration_.difficulty);
+    database_.SetSetting("digits", 0);
     database_.SetSetting("adaptive", 0);
+}
+
+void App::SetDigits(int digits) {
+    configuration_.digits = std::clamp(digits, 0, kMaxDigits);
+    if (configuration_.digits > 0) configuration_.mode = TrainingMode::Fixed;
+    session_.SetDigits(configuration_.digits);
+    configuration_.difficulty = session_.currentDifficulty();
+    database_.SetSetting("digits", configuration_.digits);
+    database_.SetSetting("difficulty", configuration_.difficulty);
+    if (configuration_.digits > 0) database_.SetSetting("adaptive", 0);
 }
 
 void App::SetAdaptive(bool enabled) {
     configuration_.mode = enabled ? TrainingMode::Continuous : TrainingMode::Fixed;
-    if (enabled) session_.EnableAdaptive();
-    else session_.SetDifficulty(configuration_.difficulty);
+    if (enabled) {
+        configuration_.digits = 0;
+        session_.EnableAdaptive();
+    } else {
+        session_.SetDifficulty(configuration_.difficulty);
+    }
+    database_.SetSetting("digits", configuration_.digits);
     database_.SetSetting("adaptive", enabled ? 1 : 0);
 }
 

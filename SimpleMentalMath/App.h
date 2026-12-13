@@ -80,6 +80,7 @@ private:
     void Navigate(Page page);
     void SetOperation(Operation operation);
     void SetDifficulty(int difficulty);
+    void SetDigits(int digits);
     void SetAdaptive(bool enabled);
     void SetAutoJudge(bool enabled);
     void SetDark(bool enabled);
@@ -192,6 +193,8 @@ public:
     ImVec2 TestNavCenter(int index) const { return navCenter_[index]; }
     float TestScale() const { return uiScale_; }
     void TestSetOperation(Operation operation) { SetOperation(operation); }
+    void TestSetDigits(int digits) { SetDigits(digits); }
+    int TestDigits() const { return configuration_.digits; }
     void TestSetAutoJudge(bool enabled) { SetAutoJudge(enabled); }
     void TestSetDark(bool enabled) { SetDark(enabled); }
 #endif

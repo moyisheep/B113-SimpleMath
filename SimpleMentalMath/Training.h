@@ -7,6 +7,9 @@
 
 namespace smm {
 
+constexpr int kMaxDifficulty = 8;
+constexpr int kMaxDigits = 6;
+
 enum class Operation {
     Mixed = 0,
     Addition = 1,
@@ -32,6 +35,7 @@ struct TrainingSettings {
     Operation operation = Operation::Mixed;
     TrainingMode mode = TrainingMode::Practice;
     int difficulty = 1;
+    int digits = 0; // 0 follows the difficulty ladder
     int questionCount = 20;
     int sprintSeconds = 60;
 };
@@ -41,6 +45,7 @@ struct Question {
     int right = 0;
     int answer = 0;
     int difficulty = 1;
+    int digits = 0; // digit count of the leading operand
     int retryCount = 0;
     Operation operation = Operation::Addition;
 
@@ -52,7 +57,8 @@ public:
     QuestionGenerator();
     explicit QuestionGenerator(unsigned int seed);
 
-    Question Generate(Operation operation, int difficulty);
+    // digits = 0 picks the size from the difficulty ladder.
+    Question Generate(Operation operation, int difficulty, int digits = 0);
 
 private:
     std::mt19937 random_;
@@ -98,6 +104,7 @@ public:
     void Advance();
     void SetOperation(Operation operation);
     void SetDifficulty(int difficulty);
+    void SetDigits(int digits);
     void SetDifficultyCap(int cap);
     void EnableAdaptive();
     void Finish();
@@ -130,7 +137,9 @@ private:
     std::size_t reviewIndex_ = 0;
     double adaptiveSkill_ = 1.0;
     int currentDifficulty_ = 1;
-    int difficultyCap_ = 5;
+    int ladderDifficulty_ = 1; // last difficulty chosen on the ladder
+    bool adaptiveBeforeDigits_ = false;
+    int difficultyCap_ = kMaxDifficulty;
     int answered_ = 0;
     int correct_ = 0;
     int retries_ = 0;
@@ -157,6 +166,13 @@ struct LevelInfo {
 
 int XpForLevel(int level);
 LevelInfo GetLevelInfo(int totalXp);
+
+// Difficulty is "size x carry density": each level has a default digit count
+// and a chance that every digit position forces a carry, borrow or large digit.
+int LadderDigits(int difficulty);
+double CarryBias(int difficulty);
+int MaxDigits(Operation operation);
+int DifficultyForDigits(int digits);
 int RequiredLevelForDifficulty(int difficulty);
 bool IsDifficultyUnlocked(int difficulty, int level);
 int DifficultyCap(int level); // highest difficulty adaptive training may reach at this level

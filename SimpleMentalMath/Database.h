@@ -47,12 +47,13 @@ struct AttemptRecord {
 struct OperationStat {
     Operation operation = Operation::Mixed;
     int difficulty = 0;
+    int digits = 0;               // 0 = recorded before digit counts were stored
     int answered = 0;
     int firstTry = 0;             // first submissions
     int firstTryCorrect = 0;
     int samples = 0;              // first-try correct answers behind the medians
     int recentSamples = 0;
-    double medianSeconds = 0.0;   // all history
+    double medianSeconds = 0.0;   // history
     double recentMedianSeconds = 0.0; // most recent 20
     double speedChange = 0.0;     // (recent - history) / history; negative is faster
 };
@@ -67,7 +68,8 @@ struct Statistics {
     int todayAnswered = 0;
     int todayCorrect = 0;
     int dailyStreak = 0;
-    double averageSeconds = 0.0;  // median of first-try correct answers
+    double averageSeconds = 0.0;  // median of the most recent first-try correct answers
+    int medianSamples = 0;        // how many answers that median is based on
     std::vector<DailyStat> week;
     std::vector<SessionRecord> recentSessions;
     std::vector<OperationStat> operations;
@@ -102,6 +104,9 @@ private:
     bool ExecuteIgnoreDuplicate(const char* sql);
     bool CreateSchema();
     void RepairSessions();
+    // Median of elapsed_seconds over the rows matching `filter`, optionally
+    // limited to the most recent `recentLimit` rows. Computed inside SQLite.
+    bool MedianSeconds(const std::string& filter, int recentLimit, double& median, int& samples);
 
     sqlite3* database_ = nullptr;
     long long activeSessionId_ = 0;

@@ -1,6 +1,7 @@
 #include "Database.h"
 #include "Training.h"
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -22,6 +23,7 @@ void Check(bool condition, const std::string& message) {
 
 int DigitCount(int value) {
     int digits = 1;
+    value = std::abs(value);
     while (value >= 10) {
         value /= 10;
         ++digits;
@@ -29,35 +31,73 @@ int DigitCount(int value) {
     return digits;
 }
 
+// The operands must have the digit counts the size level promises.
+void CheckShape(const smm::Question& question, int size) {
+    switch (question.operation) {
+    case smm::Operation::Addition:
+        Check(question.answer == question.left + question.right, "加法答案错误");
+        Check(DigitCount(question.left) == size && DigitCount(question.right) == size, "加法位数错误");
+        break;
+    case smm::Operation::Subtraction:
+        Check(question.answer == question.left - question.right && question.answer >= 1, "减法结果错误");
+        Check(DigitCount(question.left) == size && DigitCount(question.right) == size, "减法位数错误");
+        break;
+    case smm::Operation::Multiplication:
+        Check(static_cast<long long>(question.left) * question.right == question.answer, "乘法答案错误");
+        Check(DigitCount(question.left) == size
+            && DigitCount(question.right) == std::max(1, size - 1), "乘法位数错误");
+        break;
+    case smm::Operation::Division:
+        Check(question.right > 0 && question.left % question.right == 0
+            && question.answer == question.left / question.right, "除法必须整除");
+        Check(DigitCount(question.right) == std::max(1, size - 1)
+            && DigitCount(question.answer) == size, "除法位数错误");
+        break;
+    case smm::Operation::Square:
+        Check(static_cast<long long>(question.left) * question.left == question.answer, "平方答案错误");
+        Check(DigitCount(question.left) == size, "平方位数错误");
+        break;
+    case smm::Operation::SquareRoot:
+        Check(question.left == question.answer * question.answer, "开方必须为完全平方数");
+        Check(DigitCount(question.answer) == size, "开方位数错误");
+        break;
+    case smm::Operation::Percentage:
+        Check(question.left > 0 && question.left <= 95 && question.left % 5 == 0
+            && question.left * question.right % 100 == 0
+            && question.answer == question.left * question.right / 100, "百分比答案必须是整数");
+        Check(DigitCount(question.right) == size + 1, "百分比基数位数错误");
+        break;
+    default:
+        Check(false, "未知题型");
+        break;
+    }
+}
+
 void TestQuestions() {
     smm::QuestionGenerator generator(20261213);
-    for (int difficulty = 1; difficulty <= 5; ++difficulty) {
+    for (int difficulty = 1; difficulty <= smm::kMaxDifficulty; ++difficulty) {
         for (int operation = 1; operation <= 7; ++operation) {
             const auto kind = static_cast<smm::Operation>(operation);
-            for (int index = 0; index < 250; ++index) {
-                const smm::Question question = generator.Generate(kind, difficulty);
-                Check(question.operation == kind, "题目运算类型不匹配");
-                Check(question.difficulty == difficulty, "题目难度不匹配");
-                Check(!question.Expression().empty(), "题目表达式不能为空");
-                Check(question.answer >= 0, "答案不能为负数");
-                if (kind == smm::Operation::Addition) {
-                    Check(question.answer == question.left + question.right, "加法答案错误");
-                } else if (kind == smm::Operation::Subtraction) {
-                    Check(question.answer == question.left - question.right, "减法结果错误");
-                } else if (kind == smm::Operation::Multiplication) {
-                    Check(question.answer == question.left * question.right, "乘法答案错误");
-                } else if (kind == smm::Operation::Division) {
-                    Check(question.right > 0 && question.left % question.right == 0
-                        && question.answer == question.left / question.right, "除法必须整除");
-                } else if (kind == smm::Operation::Square) {
-                    Check(question.answer == question.left * question.left, "平方答案错误");
-                } else if (kind == smm::Operation::SquareRoot) {
-                    Check(question.left == question.answer * question.answer, "开方必须为完全平方数");
-                } else {
-                    Check(question.left > 0 && question.left <= 100 && question.right > 0
-                        && question.left * question.right % 100 == 0
-                        && question.answer == question.left * question.right / 100,
-                        "百分比答案必须是整数");
+            for (int digits = 0; digits <= smm::kMaxDigits; ++digits) {
+                const int size = std::min(digits > 0 ? digits : smm::LadderDigits(difficulty),
+                    smm::MaxDigits(kind));
+                for (int index = 0; index < 60; ++index) {
+                    const smm::Question question = generator.Generate(kind, difficulty, digits);
+                    Check(question.operation == kind, "题目运算类型不匹配");
+                    Check(question.difficulty == difficulty, "题目难度不匹配");
+                    Check(question.digits == size, "题目位数与设定不符");
+                    Check(question.answer >= 0, "答案不能为负数");
+                    Check(!question.Expression().empty(), "题目表达式不能为空");
+                    CheckShape(question, size);
+                    if (difficulty == smm::kMaxDifficulty && size >= 2
+                        && kind == smm::Operation::Addition) {
+                        Check(question.left % 10 + question.right % 10 >= 10,
+                            "最高难度下每个数位都应进位");
+                    }
+                    if (difficulty == smm::kMaxDifficulty && size >= 2
+                        && kind == smm::Operation::Subtraction) {
+                        Check(question.left % 10 < question.right % 10, "最高难度下每个数位都应借位");
+                    }
                 }
             }
         }
@@ -72,8 +112,16 @@ void TestProgression() {
     Check(std::fabs(smm::GetLevelInfo(150).Fraction() - 0.25f) < 0.0001f, "等级进度错误");
     Check(smm::DifficultyCap(1) == 2 && smm::DifficultyCap(2) == 2, "一二级应开放到难度二");
     Check(smm::DifficultyCap(3) == 3 && smm::DifficultyCap(5) == 3, "三到五级应开放到难度三");
-    Check(smm::DifficultyCap(6) == 4 && smm::DifficultyCap(11) == 4, "六级应开放到难度四");
-    Check(smm::DifficultyCap(12) == 5 && smm::DifficultyCap(999) == 5, "十二级应开放全部难度");
+    Check(smm::DifficultyCap(6) == 4 && smm::DifficultyCap(9) == 4, "六级应开放到难度四");
+    Check(smm::DifficultyCap(10) == 5 && smm::DifficultyCap(14) == 5, "十级应开放到难度五");
+    Check(smm::DifficultyCap(15) == 6 && smm::DifficultyCap(20) == 6, "十五级应开放到难度六");
+    Check(smm::DifficultyCap(21) == 7 && smm::DifficultyCap(27) == 7, "二十一级应开放到难度七");
+    Check(smm::DifficultyCap(28) == 8 && smm::DifficultyCap(999) == 8, "二十八级应开放全部难度");
+    Check(smm::LadderDigits(1) == 1 && smm::LadderDigits(8) == 6, "难度阶梯位数错误");
+    Check(smm::CarryBias(1) == 0.0 && smm::CarryBias(8) == 1.0, "难度进位偏向错误");
+    Check(smm::DifficultyForDigits(1) == 1 && smm::DifficultyForDigits(6) == 7, "位数对应难度错误");
+    Check(smm::MaxDigits(smm::Operation::Addition) == 6 && smm::MaxDigits(smm::Operation::Multiplication) == 5
+        && smm::MaxDigits(smm::Operation::Square) == 4, "各题型位数上限错误");
     Check(std::string(smm::EvolutionName(1)) == u8"初露锋芒", "初始等级称谓错误");
     Check(std::string(smm::EvolutionName(5)) == u8"渐入佳境", "等级称谓错误");
 }
@@ -123,15 +171,32 @@ void TestRetryAndContinuous() {
     session.SubmitAnswer(session.currentQuestion().answer, 3.0);
     session.Advance();
     Check(session.currentDifficulty() > 2, "上限提高后难度应继续上升");
+    session.SetDifficultyCap(smm::kMaxDifficulty);
+    for (int index = 0; index < 80; ++index) {
+        session.SubmitAnswer(session.currentQuestion().answer, 1.0);
+        session.Advance();
+    }
+    Check(session.currentDifficulty() == smm::kMaxDifficulty, "持续快答应能升到最高难度，实际="
+        + std::to_string(session.currentDifficulty()));
 
+    // A fixed digit count replaces the ladder.
+    session.SetDigits(3);
+    Check(session.settings().mode == smm::TrainingMode::Fixed
+        && session.currentDifficulty() == smm::DifficultyForDigits(3), "固定位数应切换为固定难度");
+    session.Advance();
+    Check(session.currentQuestion().digits == 3, "固定位数后题目应为三位数");
+    session.SetDigits(0);
+    Check(session.currentDifficulty() == smm::kMaxDifficulty
+        && session.settings().mode == smm::TrainingMode::Continuous,
+        "取消固定位数应回到原来的智能难度");
+    session.SetDifficulty(4);
+    Check(session.settings().mode == smm::TrainingMode::Fixed && session.currentDifficulty() == 4,
+        "固定难度应能设置");
+    session.EnableAdaptive();
+    Check(session.settings().mode == smm::TrainingMode::Continuous, "应能恢复智能难度");
     session.SetOperation(smm::Operation::SquareRoot);
     session.Advance();
     Check(session.currentQuestion().operation == smm::Operation::SquareRoot, "题型应从下一题切换");
-    session.SetDifficulty(4);
-    Check(session.settings().mode == smm::TrainingMode::Fixed && session.currentDifficulty() == 4,
-        "固定难度应能设置，且不受上限影响");
-    session.EnableAdaptive();
-    Check(session.settings().mode == smm::TrainingMode::Continuous, "应能恢复智能难度");
 }
 
 void TestDatabase() {
@@ -153,7 +218,7 @@ void TestDatabase() {
         for (int index = 0; index < 5; ++index) {
             smm::Attempt attempt;
             attempt.eventId = 100 + index;
-            attempt.question = smm::Question{ 1, 2, 3, 1, 0, smm::Operation::Addition };
+            attempt.question = smm::Question{ 1, 2, 3, 1, 1, 0, smm::Operation::Addition };
             attempt.correct = true;
             attempt.firstTry = true;
             attempt.elapsedSeconds = static_cast<double>(index + 1);
@@ -162,14 +227,14 @@ void TestDatabase() {
         }
         smm::Attempt duplicate;
         duplicate.eventId = 100;
-        duplicate.question = smm::Question{ 1, 2, 3, 1, 0, smm::Operation::Addition };
+        duplicate.question = smm::Question{ 1, 2, 3, 1, 1, 0, smm::Operation::Addition };
         duplicate.correct = true;
         duplicate.firstTry = true;
         duplicate.xpDelta = 8;
         Check(!database.SaveAttempt(duplicate, 8, 1), "重复事件不应重复保存");
         smm::Attempt wrong;
         wrong.eventId = 200;
-        wrong.question = smm::Question{ 9, 4, 5, 2, 0, smm::Operation::Subtraction };
+        wrong.question = smm::Question{ 9, 4, 5, 2, 2, 0, smm::Operation::Subtraction };
         wrong.correct = false;
         wrong.firstTry = true;
         wrong.elapsedSeconds = 30.0;
@@ -177,23 +242,33 @@ void TestDatabase() {
         // A retry that succeeds is saved too, but never counts as a first-try answer.
         smm::Attempt retry;
         retry.eventId = 201;
-        retry.question = smm::Question{ 9, 4, 5, 2, 1, smm::Operation::Subtraction };
+        retry.question = smm::Question{ 9, 4, 5, 2, 2, 1, smm::Operation::Subtraction };
         retry.correct = true;
         retry.firstTry = false;
         retry.retryCount = 1;
         retry.elapsedSeconds = 1.0;
         retry.xpDelta = 6;
         Check(database.SaveAttempt(retry, 6, 1), "重试答对应能保存");
+        // Same operation and difficulty, different digit count: its own group.
+        smm::Attempt wide;
+        wide.eventId = 202;
+        wide.question = smm::Question{ 12, 13, 25, 1, 2, 0, smm::Operation::Addition };
+        wide.correct = true;
+        wide.firstTry = true;
+        wide.elapsedSeconds = 9.0;
+        wide.xpDelta = 8;
+        Check(database.SaveAttempt(wide, 8, 2), "不同位数的记录应能保存");
 
         const auto stats = database.LoadStatistics();
-        Check(stats.totalAnswered == 7 && stats.firstSubmissions == 6, "提交与首答计数错误");
-        Check(stats.firstTryCorrect == 5, "首答答对计数错误");
-        Check(std::fabs(stats.averageSeconds - 3.0) < 0.0001, "首答中位耗时应为三秒");
-        Check(stats.operations.size() == 2, "应按题型和难度分组");
-        if (stats.operations.size() == 2) {
+        Check(stats.totalAnswered == 8 && stats.firstSubmissions == 7, "提交与首答计数错误");
+        Check(stats.firstTryCorrect == 6, "首答答对计数错误");
+        Check(std::fabs(stats.averageSeconds - 3.5) < 0.0001 && stats.medianSamples == 6,
+            "首答中位耗时应为三点五秒");
+        Check(stats.operations.size() == 3, "应按题型、难度和位数分组");
+        if (stats.operations.size() == 3) {
             const smm::OperationStat& addition = stats.operations.front();
-            Check(addition.operation == smm::Operation::Addition && addition.difficulty == 1,
-                "加法专项应排在最前");
+            Check(addition.operation == smm::Operation::Addition && addition.difficulty == 1
+                && addition.digits == 1, "一位数加法应排在最前");
             Check(addition.samples == 5 && addition.recentSamples == 5, "专项样本数错误");
             Check(std::fabs(addition.medianSeconds - 3.0) < 0.0001, "专项中位数错误");
             const smm::OperationStat& subtraction = stats.operations.back();
@@ -201,30 +276,33 @@ void TestDatabase() {
                 "重试答对不应计入首答专项");
         }
         Check(stats.week.size() == 7, "应给出最近七天");
+        Check(stats.dailyStreak == 1, "今天有练习时连续天数应为一天");
+        const auto recent = database.LoadRecentAttempts(10);
+        Check(recent.size() == 8 && recent.front().question.digits == 2, "历史记录应带回位数");
         Check(database.GetSetting("difficulty", 1) == 1, "设置应返回默认值");
         Check(database.SetSetting("difficulty", 3), "设置应能保存");
         smm::SessionSummary summary;
-        summary.answered = 7;
-        summary.correct = 6;
+        summary.answered = 8;
+        summary.correct = 7;
         summary.bestStreak = 5;
-        summary.xpDelta = 46;
+        summary.xpDelta = 54;
         summary.durationSeconds = 42.0;
         Check(database.FinishSession(summary), "训练汇总应能保存");
-        Check(database.LoadProfile().totalXp == 46, "累计经验保存错误");
+        Check(database.LoadProfile().totalXp == 54, "累计经验保存错误");
     }
     {
         // A session that was interrupted before its summary was written is
         // rebuilt from its saved attempts when the database is opened again.
         smm::Database database;
         Check(database.Open(path.string()), "数据库应能迁移并重新打开");
-        Check(database.LoadProfile().totalXp == 46, "重开后经验必须保留");
+        Check(database.LoadProfile().totalXp == 54, "重开后经验必须保留");
         Check(database.GetSetting("difficulty", 1) == 3, "重开后设置必须保留");
-        Check(database.LoadStatistics().totalAnswered == 7, "重开后记录必须保留");
+        Check(database.LoadStatistics().totalAnswered == 8, "重开后记录必须保留");
         smm::TrainingSettings settings;
         Check(database.BeginSession(settings), "第二次训练应能创建");
         smm::Attempt attempt;
         attempt.eventId = 300;
-        attempt.question = smm::Question{ 6, 7, 13, 1, 0, smm::Operation::Addition };
+        attempt.question = smm::Question{ 6, 7, 13, 1, 1, 0, smm::Operation::Addition };
         attempt.correct = true;
         attempt.firstTry = true;
         attempt.elapsedSeconds = 2.0;
@@ -235,7 +313,7 @@ void TestDatabase() {
         smm::Database database;
         Check(database.Open(path.string()), "数据库应能再次打开");
         const auto stats = database.LoadStatistics();
-        Check(stats.totalAnswered == 8, "中断的训练记录必须保留");
+        Check(stats.totalAnswered == 9, "中断的训练记录必须保留");
         Check(stats.recentSessions.size() == 2, "应包含两次训练");
         if (stats.recentSessions.size() == 2) {
             Check(stats.recentSessions.front().answered == 1, "中断的训练汇总应被修复");
@@ -271,8 +349,8 @@ void TestGlyphCoverage() {
         }
         return result;
     };
-    const auto read = [](const std::string& path) {
-        std::ifstream stream(path, std::ios::binary);
+    const auto read = [](const std::string& file) {
+        std::ifstream stream(file, std::ios::binary);
         std::ostringstream buffer;
         buffer << stream.rdbuf();
         return buffer.str();
@@ -304,6 +382,6 @@ int main() {
         std::cerr << failures << " 项核心测试失败\n";
         return 1;
     }
-    std::cout << "全部核心测试通过：七类题型、错题重试、难度上限、成长、统计与数据库修复。\n";
+    std::cout << "全部核心测试通过：八级难度、位数选择、错题重试、成长、统计与数据库修复。\n";
     return 0;
 }

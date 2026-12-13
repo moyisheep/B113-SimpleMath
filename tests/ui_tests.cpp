@@ -409,6 +409,20 @@ void RunChecks(Harness& h) {
     Check(!app.TestPopupOpen(), "clicking outside must close the settings");
     Check(h.AnswerActive(), "closing the settings must return focus to the answer field");
 
+    // A fixed digit count: the next question must have that many digits.
+    app.TestSetDigits(3);
+    h.Wait(0.3);
+    h.Type(std::to_string(app.TestQuestion().answer));
+    h.Wait(0.3);
+    Check(app.TestDigits() == 3, "the chosen digit count must be kept");
+    Check(app.TestQuestion().digits == std::min(3, smm::MaxDigits(app.TestQuestion().operation)),
+        "a fixed digit count must shape the next question");
+    app.TestSetDigits(0);
+    h.Wait(0.3);
+    h.Type(std::to_string(app.TestQuestion().answer));
+    h.Wait(0.3);
+    Check(app.TestDigits() == 0, "the digit count must return to automatic");
+
     // Statistics and history.
     h.Click(app.TestNavCenter(1));
     h.Frames(3);
