@@ -1,5 +1,7 @@
 #include "Training.h"
 
+#include "Strings.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -616,40 +618,40 @@ int DifficultyCap(int level) {
 }
 
 const char* RankName(int level) {
-    if (level >= 75) return u8"最强大脑";
-    if (level >= 50) return u8"心算宗师";
-    if (level >= 35) return u8"数字大师";
-    if (level >= 20) return u8"计算达人";
-    if (level >= 10) return u8"速算熟手";
-    if (level >= 5) return u8"心算学徒";
-    return u8"数字新手";
+    if (level >= 75) return Text(T_RankGrandmaster);
+    if (level >= 50) return Text(T_RankMaster);
+    if (level >= 35) return Text(T_RankExpert);
+    if (level >= 20) return Text(T_RankSkilled);
+    if (level >= 10) return Text(T_RankPractitioner);
+    if (level >= 5) return Text(T_RankApprentice);
+    return Text(T_RankNovice);
 }
 
 const char* EvolutionName(int level) {
-    if (level >= 75) return u8"心算大师";
-    if (level >= 50) return u8"融会贯通";
-    if (level >= 35) return u8"算无遗策";
-    if (level >= 20) return u8"思维敏捷";
-    if (level >= 10) return u8"稳步精进";
-    if (level >= 5) return u8"渐入佳境";
-    if (level >= 3) return u8"轻松上手";
-    return u8"初露锋芒";
+    if (level >= 75) return Text(T_TitleMaster);
+    if (level >= 50) return Text(T_TitleFluent);
+    if (level >= 35) return Text(T_TitleSharp);
+    if (level >= 20) return Text(T_TitleQuick);
+    if (level >= 10) return Text(T_TitleSteady);
+    if (level >= 5) return Text(T_TitleGroove);
+    if (level >= 3) return Text(T_TitleComfortable);
+    return Text(T_TitleFirstSteps);
 }
 
 const char* OperationName(Operation operation) {
     switch (operation) {
-    case Operation::Mixed: return u8"综合";
-    case Operation::Addition: return u8"加法";
-    case Operation::Subtraction: return u8"减法";
-    case Operation::Multiplication: return u8"乘法";
-    case Operation::Division: return u8"除法";
-    case Operation::Square: return u8"平方";
-    case Operation::SquareRoot: return u8"开方";
-    case Operation::Percentage: return u8"百分比";
-    case Operation::Sequence: return u8"多步运算";
-    case Operation::Circle: return u8"圆周率";
+    case Operation::Mixed: return Text(T_Mixed);
+    case Operation::Addition: return Text(T_Addition);
+    case Operation::Subtraction: return Text(T_Subtraction);
+    case Operation::Multiplication: return Text(T_Multiplication);
+    case Operation::Division: return Text(T_Division);
+    case Operation::Square: return Text(T_Square);
+    case Operation::SquareRoot: return Text(T_SquareRoot);
+    case Operation::Percentage: return Text(T_Percentage);
+    case Operation::Sequence: return Text(T_Sequence);
+    case Operation::Circle: return Text(T_Circle);
     }
-    return u8"未知";
+    return Text(T_UnknownOperation);
 }
 
 const char* OperationKey(Operation operation) {
@@ -670,15 +672,15 @@ const char* OperationKey(Operation operation) {
 
 const char* ModeName(TrainingMode mode) {
     switch (mode) {
-    case TrainingMode::Practice: return u8"标准训练";
-    case TrainingMode::Sprint: return u8"60 秒冲刺";
-    case TrainingMode::Survival: return u8"生存挑战";
-    case TrainingMode::Adaptive: return u8"自适应难度";
-    case TrainingMode::Review: return u8"错题复练";
-    case TrainingMode::Continuous: return u8"智能难度";
-    case TrainingMode::Fixed: return u8"固定难度";
+    case TrainingMode::Practice: return Text(T_ModePractice);
+    case TrainingMode::Sprint: return Text(T_ModeSprint);
+    case TrainingMode::Survival: return Text(T_ModeSurvival);
+    case TrainingMode::Adaptive: return Text(T_ModeAdaptive);
+    case TrainingMode::Review: return Text(T_ModeReview);
+    case TrainingMode::Continuous: return Text(T_ModeSmart);
+    case TrainingMode::Fixed: return Text(T_ModeFixed);
     }
-    return u8"训练";
+    return Text(T_ModeUnknown);
 }
 
 const char* ModeKey(TrainingMode mode) {

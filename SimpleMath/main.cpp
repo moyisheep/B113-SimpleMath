@@ -1,5 +1,7 @@
 #include "App.h"
 
+#include "Strings.h"
+
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <imgui.h>
@@ -22,8 +24,11 @@ int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
     if (!SDL_Init(SDL_INIT_VIDEO)) {
-        return ShowError(std::string(u8"SDL 初始化失败：") + SDL_GetError());
+        return ShowError(std::string("SDL could not start: ") + SDL_GetError());
     }
+    // Start-up messages are shown in the language of the operating system;
+    // the application replaces this with the user's choice when it loads.
+    smm::SetLanguage(smm::DetectSystemLanguage());
 
     // The window is created hidden, sized for the display and only then shown,
     // so it never flashes at the wrong size.
@@ -32,7 +37,7 @@ int main(int argc, char** argv) {
     if (!window) {
         const std::string error = SDL_GetError();
         SDL_Quit();
-        return ShowError(std::string(u8"窗口创建失败：") + error);
+        return ShowError(std::string(smm::Text(smm::T_ErrorWindow)) + error);
     }
     const float displayScale = smm::WindowDisplayScale(window);
     smm::FitWindowToDisplay(window, 920, 640, 720, 560);
@@ -43,7 +48,7 @@ int main(int argc, char** argv) {
         const std::string error = SDL_GetError();
         SDL_DestroyWindow(window);
         SDL_Quit();
-        return ShowError(std::string(u8"渲染器创建失败：") + error);
+        return ShowError(std::string(smm::Text(smm::T_ErrorRenderer)) + error);
     }
     SDL_SetRenderVSync(renderer, 1);
 
@@ -55,7 +60,7 @@ int main(int argc, char** argv) {
         SDL_DestroyRenderer(renderer);
         SDL_DestroyWindow(window);
         SDL_Quit();
-        return ShowError(u8"Dear ImGui SDL3 后端初始化失败。");
+        return ShowError(smm::Text(smm::T_ErrorBackend));
     }
 
     // Data lives in the SimpleMath folder; a database left by the previous
@@ -73,7 +78,7 @@ int main(int argc, char** argv) {
         SDL_DestroyRenderer(renderer);
         SDL_DestroyWindow(window);
         SDL_Quit();
-        return ShowError(u8"应用初始化失败，请检查数据目录与 SQLite 数据库权限。");
+        return ShowError(smm::Text(smm::T_ErrorAppInit));
     }
 
     int savedWidth = 0;

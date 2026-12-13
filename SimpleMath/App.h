@@ -2,6 +2,7 @@
 
 #include "Database.h"
 #include "Effects.h"
+#include "Strings.h"
 #include "Theme.h"
 #include "Training.h"
 
@@ -21,6 +22,9 @@ namespace smm {
 float WindowDisplayScale(SDL_Window* window);
 void FitWindowToDisplay(SDL_Window* window, int desiredWidth, int desiredHeight,
     int minimumWidth, int minimumHeight);
+// The language of the operating system: Chinese for a Chinese locale,
+// English for everything else.
+Language DetectSystemLanguage();
 
 class App {
 public:
@@ -85,6 +89,7 @@ private:
     void SetAdaptive(bool enabled);
     void SetAutoJudge(bool enabled);
     void SetDark(bool enabled);
+    void SetLanguage(Language language);
     void ShowToast(const std::string& message, double seconds);
 
     SDL_Window* window_ = nullptr;
@@ -103,6 +108,7 @@ private:
     float uiScale_ = 1.0f;
     bool dark_ = false;
     bool autoJudge_ = true;
+    int settingsTab_ = 0;
 
     // Answer field. The question clock only runs while the practice page is
     // visible, no popup is open and the window has focus.
@@ -115,6 +121,7 @@ private:
     std::string wrongSnapshot_;
     double wrongClearAt_ = 0.0;
     double ignoreDigitsUntil_ = 0.0;
+    int ignoreDigitFrames_ = 0;
     double questionElapsed_ = 0.0;
     double lastFrame_ = 0.0;
     double now_ = 0.0;
@@ -191,6 +198,8 @@ public:
     int TestPage() const { return static_cast<int>(page_); }
     bool TestAutoJudge() const { return autoJudge_; }
     bool TestDark() const { return dark_; }
+    Language TestLanguage() const { return GetLanguage(); }
+    void TestSetLanguage(Language language) { SetLanguage(language); }
     bool TestFeedbackVisible() const { return feedback_.Visible(now_); }
     bool TestPraiseVisible() const { return praise_.Visible(now_); }
     bool TestBannerVisible() const { return banner_.Visible(now_); }

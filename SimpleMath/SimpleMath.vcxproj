@@ -93,6 +93,8 @@
     <ClCompile Include="Effects.cpp" />
     <ClCompile Include="Training.cpp" />
     <ClCompile Include="Database.cpp" />
+    <ClCompile Include="Strings.cpp" />
+    <ClCompile Include="Topics.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="App.h" />
@@ -101,6 +103,9 @@
     <ClInclude Include="UiGlyphs.h" />
     <ClInclude Include="Training.h" />
     <ClInclude Include="Database.h" />
+    <ClInclude Include="Strings.h" />
+    <ClInclude Include="Strings.def" />
+    <ClInclude Include="Topics.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets" />

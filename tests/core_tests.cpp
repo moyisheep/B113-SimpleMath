@@ -1,4 +1,5 @@
 #include "Database.h"
+#include "Strings.h"
 #include "Training.h"
 
 #include <algorithm>
@@ -190,6 +191,10 @@ void TestProgression() {
         && smm::MaxDigits(smm::Operation::Square) == 4, "各题型位数上限错误");
     Check(std::string(smm::EvolutionName(1)) == u8"初露锋芒", "初始等级称谓错误");
     Check(std::string(smm::EvolutionName(5)) == u8"渐入佳境", "等级称谓错误");
+    smm::SetLanguage(smm::Language::English);
+    Check(std::string(smm::EvolutionName(1)) == "First steps", "英文等级称谓错误");
+    Check(std::string(smm::OperationName(smm::Operation::Sequence)) == "Multi-step", "英文题型名称错误");
+    smm::SetLanguage(smm::Language::Chinese);
 }
 
 void TestRetryAndContinuous() {
@@ -476,7 +481,8 @@ void TestDatabaseMigration() {
 void TestGlyphCoverage() {
     static const char* const files[] = {
         "App.cpp", "App.h", "Training.cpp", "Training.h", "Database.cpp", "Database.h",
-        "Theme.cpp", "Theme.h", "Effects.cpp", "Effects.h", "main.cpp"
+        "Theme.cpp", "Theme.h", "Effects.cpp", "Effects.h", "main.cpp",
+        "Strings.cpp", "Strings.h", "Strings.def", "Topics.cpp", "Topics.h"
     };
     const auto sequences = [](const std::string& text) {
         std::set<std::string> result;
@@ -520,6 +526,7 @@ void TestGlyphCoverage() {
 } // namespace
 
 int main() {
+    smm::SetLanguage(smm::Language::Chinese);
     TestQuestions();
     TestProgression();
     TestRetryAndContinuous();

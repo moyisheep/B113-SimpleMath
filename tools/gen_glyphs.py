@@ -12,7 +12,8 @@ import os
 import sys
 
 SOURCES = ["App.cpp", "App.h", "Training.cpp", "Training.h", "Database.cpp", "Database.h",
-           "Theme.cpp", "Theme.h", "Effects.cpp", "Effects.h", "main.cpp"]
+           "Theme.cpp", "Theme.h", "Effects.cpp", "Effects.h", "main.cpp",
+           "Strings.cpp", "Strings.h", "Strings.def", "Topics.cpp", "Topics.h"]
 OUTPUT = "UiGlyphs.h"
 
 
@@ -25,7 +26,10 @@ def main():
         return 1
     characters = set()
     for name in SOURCES:
-        text = io.open(os.path.join(root, name), encoding="utf-8").read()
+        source = os.path.join(root, name)
+        if not os.path.isfile(source):
+            continue
+        text = io.open(source, encoding="utf-8").read()
         characters.update(character for character in text if ord(character) > 0x7F)
     ordered = sorted(characters)
     lines = []

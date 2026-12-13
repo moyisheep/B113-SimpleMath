@@ -15,6 +15,9 @@ add_library(simplemath_core STATIC
     SimpleMath/Training.h
     SimpleMath/Database.cpp
     SimpleMath/Database.h
+    SimpleMath/Strings.cpp
+    SimpleMath/Strings.h
+    SimpleMath/Strings.def
 )
 target_include_directories(simplemath_core PUBLIC SimpleMath)
 target_link_libraries(simplemath_core PUBLIC unofficial::sqlite3::sqlite3)

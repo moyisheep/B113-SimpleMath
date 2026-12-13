@@ -1,5 +1,7 @@
 #include "Database.h"
 
+#include "Strings.h"
+
 #include <sqlite3.h>
 
 #include <algorithm>
@@ -139,7 +141,7 @@ bool Database::ExecuteIgnoreDuplicate(const char* sql) {
 bool Database::Open(const std::string& path) {
     Close();
     if (sqlite3_open(path.c_str(), &database_) != SQLITE_OK) {
-        lastError_ = database_ ? sqlite3_errmsg(database_) : "无法打开 SQLite 数据库";
+        lastError_ = database_ ? sqlite3_errmsg(database_) : Text(T_ErrorDatabase);
         Close();
         return false;
     }
