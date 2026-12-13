@@ -1,0 +1,145 @@
+#pragma once
+
+#include <cstddef>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace smm {
+
+enum class Operation {
+    Mixed = 0,
+    Addition = 1,
+    Subtraction = 2,
+    Multiplication = 3,
+    Division = 4
+};
+
+enum class TrainingMode {
+    Practice = 0,
+    Sprint = 1,
+    Survival = 2,
+    Adaptive = 3,
+    Review = 4
+};
+
+struct TrainingSettings {
+    Operation operation = Operation::Mixed;
+    TrainingMode mode = TrainingMode::Practice;
+    int difficulty = 1;
+    int questionCount = 20;
+    int sprintSeconds = 60;
+};
+
+struct Question {
+    int left = 0;
+    int right = 0;
+    int answer = 0;
+    int difficulty = 1;
+    Operation operation = Operation::Addition;
+
+    std::string Expression() const;
+};
+
+class QuestionGenerator {
+public:
+    QuestionGenerator();
+    explicit QuestionGenerator(unsigned int seed);
+
+    Question Generate(Operation operation, int difficulty);
+
+private:
+    std::mt19937 random_;
+};
+
+struct Attempt {
+    Question question;
+    int givenAnswer = 0;
+    bool correct = false;
+    double elapsedSeconds = 0.0;
+    int xpEarned = 0;
+};
+
+struct AnswerResult {
+    bool correct = false;
+    int correctAnswer = 0;
+    int xpGained = 0;
+    bool sessionComplete = false;
+};
+
+struct SessionSummary {
+    TrainingSettings settings;
+    int answered = 0;
+    int correct = 0;
+    int bestStreak = 0;
+    int xpEarned = 0;
+    double durationSeconds = 0.0;
+    std::vector<Attempt> attempts;
+};
+
+class TrainingSession {
+public:
+    void Start(const TrainingSettings& settings);
+    void StartReview(const std::vector<Question>& questions);
+    AnswerResult SubmitAnswer(int answer, double elapsedSeconds);
+    void Advance();
+    void Finish();
+
+    bool active() const { return active_; }
+    bool finished() const { return finished_; }
+    bool isReview() const { return review_; }
+    int answered() const { return answered_; }
+    int correct() const { return correct_; }
+    int streak() const { return streak_; }
+    int bestStreak() const { return bestStreak_; }
+    int lives() const { return lives_; }
+    int xpEarned() const { return xpEarned_; }
+    int currentDifficulty() const { return currentDifficulty_; }
+    const TrainingSettings& settings() const { return settings_; }
+    const Question& currentQuestion() const { return currentQuestion_; }
+    SessionSummary Summary(double durationSeconds) const;
+
+private:
+    void Reset(const TrainingSettings& settings);
+
+    QuestionGenerator generator_;
+    TrainingSettings settings_;
+    Question currentQuestion_;
+    std::vector<Question> reviewQuestions_;
+    std::vector<Attempt> attempts_;
+    std::size_t reviewIndex_ = 0;
+    double adaptiveSkill_ = 1.0;
+    int currentDifficulty_ = 1;
+    int answered_ = 0;
+    int correct_ = 0;
+    int streak_ = 0;
+    int bestStreak_ = 0;
+    int lives_ = 3;
+    int xpEarned_ = 0;
+    bool active_ = false;
+    bool finished_ = false;
+    bool review_ = false;
+};
+
+struct LevelInfo {
+    int level = 1;
+    int totalXp = 0;
+    int levelStartXp = 0;
+    int nextLevelXp = 100;
+
+    float Fraction() const;
+    int XpInLevel() const { return totalXp - levelStartXp; }
+    int XpNeeded() const { return nextLevelXp - levelStartXp; }
+};
+
+int XpForLevel(int level);
+LevelInfo GetLevelInfo(int totalXp);
+int RequiredLevelForDifficulty(int difficulty);
+bool IsDifficultyUnlocked(int difficulty, int level);
+const char* RankName(int level);
+const char* OperationName(Operation operation);
+const char* OperationKey(Operation operation);
+const char* ModeName(TrainingMode mode);
+const char* ModeKey(TrainingMode mode);
+
+} // namespace smm

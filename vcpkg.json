@@ -1,0 +1,16 @@
+{
+  "name": "simple-mental-math",
+  "version-string": "1.0.0",
+  "description": "Cross-platform mental arithmetic trainer built with SDL3, Dear ImGui and SQLite.",
+  "dependencies": [
+    "sdl3",
+    "sqlite3",
+    {
+      "name": "imgui",
+      "features": [
+        "sdl3-binding",
+        "sdl3-renderer-binding"
+      ]
+    }
+  ]
+}

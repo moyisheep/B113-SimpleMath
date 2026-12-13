@@ -362,5 +362,11 @@ MigrationBackup/
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
 
+# CMake, local databases and agent metadata
+[Bb]uild/
+CMakeUserPresets.json
+mental_math.db*
 .codeartsdoer/
+.box-agent/
+.box-agent-scratch/
 .security/
