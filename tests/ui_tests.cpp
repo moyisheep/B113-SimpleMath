@@ -187,6 +187,18 @@ struct Harness {
         Frame();
     }
 
+    void Hover(ImVec2 position) {
+        SDL_WarpMouseInWindow(window, position.x, position.y);
+        SDL_Event motion{};
+        motion.type = SDL_EVENT_MOUSE_MOTION;
+        motion.motion.windowID = SDL_GetWindowID(window);
+        motion.motion.x = position.x;
+        motion.motion.y = position.y;
+        ImGui_ImplSDL3_ProcessEvent(&motion);
+        Frame();
+        Frame();
+    }
+
     void Shot(const std::string& name) {
         pendingShot = name;
         Frame();
@@ -393,6 +405,26 @@ void RunChecks(Harness& h) {
     h.Click(app.TestNavCenter(3));
     h.Frames(2);
     Check(app.TestPopupOpen(), "the settings button must open the settings");
+    // ImGui reports duplicate identifiers when the mouse hovers the offending
+    // control, so sweep the pointer across the whole popup. Labels such as "1"
+    // appear both as a level and as a digit count and must stay distinct.
+    {
+        ImGuiWindow* popup = nullptr;
+        for (ImGuiWindow* candidate : ImGui::GetCurrentContext()->Windows) {
+            if (std::string(candidate->Name).rfind("##Popup_", 0) == 0) popup = candidate;
+        }
+        Check(popup != nullptr, "the settings popup window must exist");
+        int conflicts = 0;
+        if (popup) {
+            for (float y = popup->Pos.y + 20; y < popup->Pos.y + popup->Size.y - 10; y += 25) {
+                for (float x = popup->Pos.x + 20; x < popup->Pos.x + popup->Size.x - 10; x += 35) {
+                    h.Hover(ImVec2(x, y));
+                    if (ImGui::GetCurrentContext()->DebugDrawIdConflictsCount != 0) ++conflicts;
+                }
+            }
+        }
+        Check(conflicts == 0, "the settings must not contain controls with duplicate identifiers");
+    }
     h.Shot("07-settings");
     h.Click(ImVec2(575.0f * h.scale, 300.0f * h.scale));
     h.Frames(2);

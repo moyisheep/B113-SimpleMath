@@ -406,7 +406,10 @@ void App::RenderSettings() {
     const float cell5 = (chipsWidth - gap * 4.0f) / 5.0f;
     const float cell2 = (chipsWidth - gap) * 0.5f;
 
-    const auto chip = [&](const char* label, bool selected, float width) {
+    const auto chip = [&](const char* id, const char* label, bool selected, float width) {
+        // Buttons in different groups may share a label ("1" as a level and as
+        // a digit count), so every group has its own identifier scope.
+        ImGui::PushID(id);
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
             ImVec2(6.0f * s, (chipHeight - ImGui::GetFontSize()) * 0.5f));
         ImGui::PushStyleColor(ImGuiCol_Button, selected ? palette_.accent : palette_.surfaceHover);
@@ -417,6 +420,7 @@ void App::RenderSettings() {
         const bool clicked = ImGui::Button(label, ImVec2(width, chipHeight));
         ImGui::PopStyleColor(4);
         ImGui::PopStyleVar();
+        ImGui::PopID();
         return clicked;
     };
     // Each group is a label on the left and one or two rows of chips on the right.
@@ -439,7 +443,7 @@ void App::RenderSettings() {
     float top = groupBegin(u8"题型");
     for (int index = 0; index < 8; ++index) {
         place(top, index % 4, index / 4, cell4);
-        if (chip(operations[index], static_cast<int>(configuration_.operation) == index, cell4)) {
+        if (chip("operation", operations[index], static_cast<int>(configuration_.operation) == index, cell4)) {
             SetOperation(static_cast<Operation>(index));
         }
     }
@@ -449,12 +453,12 @@ void App::RenderSettings() {
     const bool onLadder = configuration_.digits == 0;
     top = groupBegin(u8"难度");
     place(top, 0, 0, cell5);
-    if (chip(u8"智能", adaptive, cell5)) SetAdaptive(true);
+    if (chip("level", u8"智能", adaptive, cell5)) SetAdaptive(true);
     for (int level = 1; level <= kMaxDifficulty; ++level) {
         char label[8];
         std::snprintf(label, sizeof(label), "%d", level);
         place(top, level % 5, level / 5, cell5);
-        if (chip(label, onLadder && !adaptive && configuration_.difficulty == level, cell5)) {
+        if (chip("level", label, onLadder && !adaptive && configuration_.difficulty == level, cell5)) {
             SetDifficulty(level);
         }
     }
@@ -462,27 +466,27 @@ void App::RenderSettings() {
 
     top = groupBegin(u8"位数");
     place(top, 0, 0, cell4);
-    if (chip(u8"自动", onLadder, cell4)) SetDigits(0);
+    if (chip("digits", u8"自动", onLadder, cell4)) SetDigits(0);
     for (int digits = 1; digits <= kMaxDigits; ++digits) {
         char label[8];
         std::snprintf(label, sizeof(label), "%d", digits);
         place(top, digits % 4, digits / 4, cell4);
-        if (chip(label, configuration_.digits == digits, cell4)) SetDigits(digits);
+        if (chip("digits", label, configuration_.digits == digits, cell4)) SetDigits(digits);
     }
     groupEnd(top, 2);
 
     top = groupBegin(u8"判定");
     place(top, 0, 0, cell2);
-    if (chip(u8"自动判断", autoJudge_, cell2)) SetAutoJudge(true);
+    if (chip("judge", u8"自动判断", autoJudge_, cell2)) SetAutoJudge(true);
     place(top, 1, 0, cell2);
-    if (chip(u8"回车提交", !autoJudge_, cell2)) SetAutoJudge(false);
+    if (chip("judge", u8"回车提交", !autoJudge_, cell2)) SetAutoJudge(false);
     groupEnd(top, 1);
 
     top = groupBegin(u8"外观");
     place(top, 0, 0, cell2);
-    if (chip(u8"浅色", !dark_, cell2)) SetDark(false);
+    if (chip("theme", u8"浅色", !dark_, cell2)) SetDark(false);
     place(top, 1, 0, cell2);
-    if (chip(u8"深色", dark_, cell2)) SetDark(true);
+    if (chip("theme", u8"深色", dark_, cell2)) SetDark(true);
     groupEnd(top, 1);
 
     ImGui::TextDisabled(u8"切换后从下一题生效");
@@ -1047,9 +1051,11 @@ void App::RenderStatistics(const Layout& layout) {
     const float s = uiScale_;
     const ImVec2 padding = ImGui::GetStyle().WindowPadding;
     ImGui::SetCursorScreenPos(ImVec2(origin.x + layout.left - padding.x, origin.y + layout.top - padding.y));
+    // Child windows ignore WindowPadding unless this flag is set; without it
+    // the page text sits flush against the left edge.
     ImGui::BeginChild("MainContent",
         ImVec2(layout.width + padding.x * 2.0f, ImGui::GetWindowHeight() - layout.top + padding.y),
-        ImGuiChildFlags_None);
+        ImGuiChildFlags_AlwaysUseWindowPadding);
     const float width = ImGui::GetContentRegionAvail().x;
 
     ImGui::PushFont(fonts_.heading);
@@ -1093,24 +1099,30 @@ void App::RenderStatistics(const Layout& layout) {
 
     const float tileGap = 14.0f * s;
     const float tileWidth = (width - tileGap * 3.0f) / 4.0f;
-    const float tileHeight = 100.0f * s;
+    const float tileHeight = 118.0f * s;
+    const ImVec2 cardPadding(26.0f * s, 21.0f * s);
     for (int index = 0; index < 4; ++index) {
         if (index > 0) ImGui::SameLine(0.0f, tileGap);
         ImGui::PushStyleColor(ImGuiCol_ChildBg, palette_.surface);
-        ImGui::BeginChild(tiles[index].label, ImVec2(tileWidth, tileHeight), ImGuiChildFlags_None);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, cardPadding);
+        ImGui::BeginChild(tiles[index].label, ImVec2(tileWidth, tileHeight),
+            ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
         ImGui::TextDisabled("%s", tiles[index].label);
         ImGui::PushFont(fonts_.heading);
         ImGui::TextUnformatted(tiles[index].value);
         ImGui::PopFont();
         ImGui::TextDisabled("%s", tiles[index].sub);
         ImGui::EndChild();
+        ImGui::PopStyleVar();
         ImGui::PopStyleColor();
     }
 
     // Last seven days: one bar per day, the median first-try time underneath.
     ImGui::Dummy(ImVec2(0.0f, 14.0f * s));
     ImGui::PushStyleColor(ImGuiCol_ChildBg, palette_.surface);
-    ImGui::BeginChild("WeekChart", ImVec2(width, 196.0f * s), ImGuiChildFlags_None);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, cardPadding);
+    ImGui::BeginChild("WeekChart", ImVec2(width, 220.0f * s),
+        ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
     ImGui::TextUnformatted(u8"最近 7 天");
     ImGui::TextDisabled(u8"柱高 = 提交数 · 柱下 = 首答中位耗时");
     const ImVec2 plot = ImGui::GetCursorScreenPos();
@@ -1155,6 +1167,7 @@ void App::RenderStatistics(const Layout& layout) {
         }
     }
     ImGui::EndChild();
+    ImGui::PopStyleVar();
     ImGui::PopStyleColor();
 
     // Speed by operation, digit count and difficulty.
@@ -1229,10 +1242,13 @@ void App::RenderStatistics(const Layout& layout) {
 
     ImGui::Dummy(ImVec2(0.0f, 14.0f * s));
     ImGui::PushStyleColor(ImGuiCol_ChildBg, palette_.surface);
-    ImGui::BeginChild("Advice", ImVec2(width, (54.0f + 30.0f * advice_.size()) * s), ImGuiChildFlags_None);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, cardPadding);
+    ImGui::BeginChild("Advice", ImVec2(width, (66.0f + 30.0f * advice_.size()) * s),
+        ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
     ImGui::TextUnformatted(u8"下一步建议");
     for (const std::string& line : advice_) ImGui::TextColored(palette_.inkSoft, "%s", line.c_str());
     ImGui::EndChild();
+    ImGui::PopStyleVar();
     ImGui::PopStyleColor();
 
     ImGui::EndChild();
@@ -1243,9 +1259,11 @@ void App::RenderHistory(const Layout& layout) {
     const float s = uiScale_;
     const ImVec2 padding = ImGui::GetStyle().WindowPadding;
     ImGui::SetCursorScreenPos(ImVec2(origin.x + layout.left - padding.x, origin.y + layout.top - padding.y));
+    // Child windows ignore WindowPadding unless this flag is set; without it
+    // the page text sits flush against the left edge.
     ImGui::BeginChild("MainContent",
         ImVec2(layout.width + padding.x * 2.0f, ImGui::GetWindowHeight() - layout.top + padding.y),
-        ImGuiChildFlags_None);
+        ImGuiChildFlags_AlwaysUseWindowPadding);
     const float width = ImGui::GetContentRegionAvail().x;
 
     ImGui::PushFont(fonts_.heading);
