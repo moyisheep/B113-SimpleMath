@@ -55,6 +55,23 @@ const char* const kSymbolPaths[] = {
     "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf"
 };
 
+struct Accent {
+    int light[3];
+    int dark[3];
+    int unlockLevel;
+};
+
+const Accent kAccents[kAccentCount] = {
+    { { 84, 87, 214 }, { 142, 144, 255 }, 1 },   // indigo
+    { { 23, 147, 106 }, { 61, 214, 160 }, 3 },   // jade
+    { { 176, 116, 24 }, { 240, 192, 96 }, 6 },   // amber
+    { { 214, 69, 110 }, { 255, 138, 170 }, 10 }, // rose
+    { { 14, 140, 170 }, { 92, 205, 230 }, 15 },  // teal
+    { { 130, 80, 220 }, { 178, 150, 255 }, 25 }, // violet
+    { { 217, 119, 36 }, { 255, 170, 96 }, 40 },  // orange
+    { { 200, 160, 40 }, { 240, 210, 110 }, 60 }  // gold
+};
+
 bool FileExists(const char* path) {
     std::error_code error;
     return std::filesystem::exists(path, error) && !error;
@@ -121,6 +138,17 @@ Palette MakeDarkPalette() {
     p.gold = Rgb(240, 192, 96);
     p.onAccent = Rgb(20, 21, 26);
     return p;
+}
+
+int AccentUnlockLevel(int index) {
+    return kAccents[std::clamp(index, 0, kAccentCount - 1)].unlockLevel;
+}
+
+void ApplyAccent(Palette& palette, int index, bool dark) {
+    const Accent& accent = kAccents[std::clamp(index, 0, kAccentCount - 1)];
+    const int* colour = dark ? accent.dark : accent.light;
+    palette.accent = Rgb(colour[0], colour[1], colour[2]);
+    palette.accentSoft = Rgb(colour[0], colour[1], colour[2], dark ? 36 : 26);
 }
 
 void ApplyTheme(const Palette& p, float scale) {

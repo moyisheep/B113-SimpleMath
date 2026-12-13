@@ -701,14 +701,16 @@ const char* RankName(int level) {
 }
 
 const char* EvolutionName(int level) {
-    if (level >= 75) return Text(T_TitleMaster);
-    if (level >= 50) return Text(T_TitleFluent);
-    if (level >= 35) return Text(T_TitleSharp);
-    if (level >= 20) return Text(T_TitleQuick);
-    if (level >= 10) return Text(T_TitleSteady);
-    if (level >= 5) return Text(T_TitleGroove);
-    if (level >= 3) return Text(T_TitleComfortable);
-    return Text(T_TitleFirstSteps);
+    // A new title every five levels at first, then at every milestone. It is
+    // a keepsake, not a lock: nothing in the trainer depends on it.
+    static const int levels[] = {
+        1, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 60, 70, 80, 90, 100, 125, 150, 200
+    };
+    int index = 0;
+    for (int step = 0; step < 19; ++step) {
+        if (level >= levels[step]) index = step;
+    }
+    return Text(static_cast<TextId>(T_Title01 + index));
 }
 
 const char* OperationName(Operation operation) {

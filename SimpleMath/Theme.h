@@ -26,6 +26,12 @@ struct Palette {
 
 Palette MakeLightPalette();
 Palette MakeDarkPalette();
+
+// Accent colours. The first is the default; the others are keepsakes that
+// open up with levels. They change how the window looks, never what is asked.
+constexpr int kAccentCount = 8;
+int AccentUnlockLevel(int index);
+void ApplyAccent(Palette& palette, int index, bool dark);
 void ApplyTheme(const Palette& palette, float scale);
 
 // Type scale. Sizes are logical pixels and are multiplied by the display scale.

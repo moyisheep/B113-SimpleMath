@@ -96,6 +96,8 @@ private:
     void SetAutoJudge(bool enabled);
     void SetReplay(bool enabled);
     void SetDark(bool enabled);
+    void SetAccent(int index);
+    void ApplyPalette();
     void SetLanguage(Language language);
     void ShowToast(const std::string& message, double seconds);
 
@@ -116,6 +118,7 @@ private:
     bool dark_ = false;
     bool autoJudge_ = true;
     bool replayEnabled_ = true;
+    int accent_ = 0;
     int settingsTab_ = 0;
     char nameBuffer_[64]{};
 
@@ -245,6 +248,8 @@ public:
     int TestDigits() const { return configuration_.digits; }
     void TestSetAutoJudge(bool enabled) { SetAutoJudge(enabled); }
     void TestSetDark(bool enabled) { SetDark(enabled); }
+    int TestAccent() const { return accent_; }
+    void TestSetAccent(int index) { SetAccent(index); }
 #endif
 };
 

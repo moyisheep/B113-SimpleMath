@@ -159,8 +159,8 @@ bool App::Initialize(SDL_Window* window, const std::string& databasePath, float 
     SetLanguage(storedLanguage < 0 ? DetectSystemLanguage()
         : static_cast<Language>(std::clamp(storedLanguage, 0, 1)));
     dark_ = database_.GetSetting("dark", 0) != 0;
-    palette_ = dark_ ? MakeDarkPalette() : MakeLightPalette();
-    ApplyTheme(palette_, uiScale_);
+    accent_ = std::clamp(database_.GetSetting("accent", 0), 0, kAccentCount - 1);
+    ApplyPalette();
     fonts_.Load(uiScale_);
 
     if (!LoadAccount()) {
@@ -396,7 +396,7 @@ void App::Render() {
     Layout layout;
     layout.width = std::min(920.0f * s, width - margin * 2.0f);
     layout.left = (width - layout.width) * 0.5f;
-    layout.top = (kHeaderHeight + (page_ == Page::Practice ? 0.0f : 12.0f)) * s;
+    layout.top = (kHeaderHeight + (page_ == Page::Practice ? 44.0f : 12.0f)) * s;
     layout.bottom = page_ == Page::Practice ? height - kFooterHeight * s : height - 22.0f * s;
 
     RenderHeader(layout);
@@ -519,8 +519,8 @@ void App::RenderHeader(const Layout& layout) {
             ImGuiCond_Always, ImVec2(1.0f, 0.0f));
         // Never taller than the window: a long list of topics scrolls instead.
         const float maxPopupHeight = ImGui::GetWindowHeight() - (tabTop + tabHeight) - 16.0f * s;
-        ImGui::SetNextWindowSizeConstraints(ImVec2(470.0f * s, 0.0f),
-            ImVec2(470.0f * s, std::max(220.0f * s, maxPopupHeight)));
+        ImGui::SetNextWindowSizeConstraints(ImVec2(540.0f * s, 0.0f),
+            ImVec2(540.0f * s, std::max(220.0f * s, maxPopupHeight)));
     }
     const bool popupNow = ImGui::BeginPopup(kSettingsPopup);
     if (popupNow) {
@@ -582,7 +582,7 @@ void App::RenderSettings() {
         ImGui::SetCursorPosY(group.start + (chipHeight - ImGui::GetTextLineHeight()) * 0.5f);
         ImGui::TextDisabled("%s", label);
     };
-    const auto chip = [&](const char* id, const char* label, bool selected) {
+    const auto chip = [&](const char* id, const char* label, bool selected, bool locked = false) {
         const float width = std::max(
             TextWidth(ImGui::GetFont(), ImGui::GetFontSize(), label) + chipPadding * 2.0f, 42.0f * s);
         if (group.x + width > chipsRight && group.x > chipsX) {
@@ -596,11 +596,14 @@ void App::RenderSettings() {
         ImGui::PushID(id);
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
             ImVec2(0.0f, (chipHeight - ImGui::GetFontSize()) * 0.5f));
-        ImGui::PushStyleColor(ImGuiCol_Button, selected ? palette_.accent : palette_.surfaceHover);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-            selected ? palette_.accent : Mix(palette_.surfaceHover, palette_.accentSoft, 0.5f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, selected ? palette_.accent : palette_.accentSoft);
-        ImGui::PushStyleColor(ImGuiCol_Text, selected ? palette_.onAccent : palette_.inkSoft);
+        ImGui::PushStyleColor(ImGuiCol_Button,
+            locked ? WithAlpha(palette_.surfaceHover, 0.5f) : (selected ? palette_.accent : palette_.surfaceHover));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, locked ? WithAlpha(palette_.surfaceHover, 0.5f)
+            : (selected ? palette_.accent : Mix(palette_.surfaceHover, palette_.accentSoft, 0.5f)));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+            locked ? WithAlpha(palette_.surfaceHover, 0.5f) : (selected ? palette_.accent : palette_.accentSoft));
+        ImGui::PushStyleColor(ImGuiCol_Text,
+            locked ? palette_.faint : (selected ? palette_.onAccent : palette_.inkSoft));
         const bool clicked = ImGui::Button(label, ImVec2(width, chipHeight));
         ImGui::PopStyleColor(4);
         ImGui::PopStyleVar();
@@ -609,10 +612,28 @@ void App::RenderSettings() {
         return clicked;
     };
     const auto groupEnd = [&]() {
-        ImGui::SetCursorPosY(group.start + group.rows * chipHeight + (group.rows - 1) * gap + 2.0f * s);
+        // A hairline gives every group the same breathing room.
+        const ImVec2 origin = ImGui::GetWindowPos();
+        const float bottom = group.start + group.rows * chipHeight + (group.rows - 1) * gap + 9.0f * s;
+        draw->AddLine(ImVec2(origin.x + ImGui::GetStyle().WindowPadding.x, origin.y + bottom),
+            ImVec2(origin.x + chipsRight, origin.y + bottom), Rgba(palette_.hairline), 1.0f);
+        ImGui::SetCursorPosY(bottom + 9.0f * s);
     };
 
     if (settingsTab_ == 0) {
+        const bool adaptive = configuration_.mode == TrainingMode::Continuous;
+        const bool onLadder = configuration_.digits == 0;
+        groupBegin(Text(T_Level));
+        if (chip("level", Text(T_Smart), adaptive)) SetAdaptive(true);
+        for (int level = 1; level <= kMaxDifficulty; ++level) {
+            char label[8];
+            std::snprintf(label, sizeof(label), "%d", level);
+            if (chip("level", label, onLadder && !adaptive && configuration_.difficulty == level)) {
+                SetDifficulty(level);
+            }
+        }
+        groupEnd();
+
         groupBegin(Text(T_Subject));
         for (int index = 0; index <= kSubjectCount; ++index) {
             const auto subject = static_cast<Subject>(index);
@@ -643,19 +664,6 @@ void App::RenderSettings() {
                 if (chip("topic", Text(info.title), configuration_.topic == info.id)) {
                     SetSubject(configuration_.subject, info.id);
                 }
-            }
-        }
-        groupEnd();
-
-        const bool adaptive = configuration_.mode == TrainingMode::Continuous;
-        const bool onLadder = configuration_.digits == 0;
-        groupBegin(Text(T_Level));
-        if (chip("level", Text(T_Smart), adaptive)) SetAdaptive(true);
-        for (int level = 1; level <= kMaxDifficulty; ++level) {
-            char label[8];
-            std::snprintf(label, sizeof(label), "%d", level);
-            if (chip("level", label, onLadder && !adaptive && configuration_.difficulty == level)) {
-                SetDifficulty(level);
             }
         }
         groupEnd();
@@ -719,6 +727,16 @@ void App::RenderSettings() {
         if (chip("theme", Text(T_Light), !dark_)) SetDark(false);
         if (chip("theme", Text(T_Dark), dark_)) SetDark(true);
         groupEnd();
+
+        // Colours that levels have unlocked: a keepsake, never a lock.
+        groupBegin(Text(T_Accent));
+        for (int index = 0; index < kAccentCount; ++index) {
+            const bool locked = level_.level < AccentUnlockLevel(index);
+            if (chip("accent", Text(static_cast<TextId>(T_ColorIndigo + index)), accent_ == index, locked)) {
+                SetAccent(index);
+            }
+        }
+        groupEnd();
     }
 
     ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
@@ -742,6 +760,42 @@ void App::RenderPractice(const Layout& layout) {
     const Question& question = session_.currentQuestion();
     const float centerX = origin.x + layout.left + layout.width * 0.5f;
     const float centerY = origin.y + layout.top + (layout.bottom - layout.top) * 0.47f;
+
+    // Subject bar: one click changes the subject, no settings needed.
+    {
+        const float captionSize = fonts_.caption->FontSize;
+        const float barHeight = 28.0f * s;
+        const float barTop = origin.y + (kHeaderHeight + 8.0f) * s;
+        const float barGap = 4.0f * s;
+        float widths[kSubjectCount + 1];
+        float total = 0.0f;
+        for (int index = 0; index <= kSubjectCount; ++index) {
+            widths[index] = TextWidth(fonts_.caption, captionSize, SubjectName(static_cast<Subject>(index)))
+                + 22.0f * s;
+            total += widths[index] + (index > 0 ? barGap : 0.0f);
+        }
+        float x = centerX - total * 0.5f;
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
+            ImVec2(0.0f, (barHeight - captionSize * 1.36f) * 0.5f));
+        for (int index = 0; index <= kSubjectCount; ++index) {
+            const auto subject = static_cast<Subject>(index);
+            const bool selected = configuration_.subject == subject;
+            ImGui::PushID("subjectBar");
+            ImGui::PushStyleColor(ImGuiCol_Button, selected ? palette_.accentSoft : ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                selected ? palette_.accentSoft : palette_.surfaceHover);
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette_.accentSoft);
+            ImGui::PushStyleColor(ImGuiCol_Text, selected ? palette_.accent : palette_.muted);
+            ImGui::SetCursorScreenPos(ImVec2(x, barTop));
+            if (ImGui::Button(SubjectName(subject), ImVec2(widths[index], barHeight))) {
+                SetSubject(subject, 0);
+            }
+            ImGui::PopStyleColor(4);
+            ImGui::PopID();
+            x += widths[index] + barGap;
+        }
+        ImGui::PopStyleVar();
+    }
 
     // The question is one line and the answer box sits centred underneath it,
     // so a long expression never squeezes the place to type. Strings and
@@ -1134,12 +1188,13 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
         if (levelAfter > levelBefore) {
             char levelText[32];
             std::snprintf(levelText, sizeof(levelText), "Lv.%d", levelAfter);
+            const bool milestone = levelAfter % 5 == 0;
             banner_.Show({ { Text(T_LevelUp), fonts_.body, bodySize, palette_.gold },
                 { u8"  ", fonts_.body, bodySize, palette_.gold },
                 { levelText, fonts_.display, displaySize, palette_.gold },
                 { u8"  ", fonts_.heading, headingSize, palette_.ink },
                 { EvolutionName(levelAfter), fonts_.heading, headingSize, palette_.ink } },
-                now_, 0.2f, 1.8f, 0.4f, 10.0f * s, 0.045f, false);
+                now_, 0.2f, milestone ? 2.8f : 1.8f, 0.4f, 10.0f * s, 0.045f, milestone);
             levelFlashAt_ = now_;
             xpFractionShown_ = GetLevelInfo(profile_.totalXp).Fraction();
         }
@@ -1290,9 +1345,28 @@ void App::SetAutoJudge(bool enabled) {
 
 void App::SetDark(bool enabled) {
     dark_ = enabled;
-    palette_ = dark_ ? MakeDarkPalette() : MakeLightPalette();
-    ApplyTheme(palette_, uiScale_);
+    ApplyPalette();
     database_.SetSetting("dark", dark_ ? 1 : 0);
+}
+
+void App::ApplyPalette() {
+    palette_ = dark_ ? MakeDarkPalette() : MakeLightPalette();
+    ApplyAccent(palette_, accent_, dark_);
+    ApplyTheme(palette_, uiScale_);
+}
+
+// The colour is a keepsake of the level it unlocks at; it never gates content.
+void App::SetAccent(int index) {
+    index = std::clamp(index, 0, kAccentCount - 1);
+    if (level_.level < AccentUnlockLevel(index)) {
+        char message[64];
+        std::snprintf(message, sizeof(message), Text(T_UnlocksAtLevel), AccentUnlockLevel(index));
+        ShowToast(message, 2.5);
+        return;
+    }
+    accent_ = index;
+    ApplyPalette();
+    database_.SetSetting("accent", accent_);
 }
 
 void App::SetLanguage(Language language) {

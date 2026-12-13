@@ -264,6 +264,8 @@ void TestProgression() {
         && smm::MaxDigits(smm::Operation::Square) == 4, "各题型位数上限错误");
     Check(std::string(smm::EvolutionName(1)) == u8"初露锋芒", "初始等级称谓错误");
     Check(std::string(smm::EvolutionName(5)) == u8"渐入佳境", "等级称谓错误");
+    Check(std::string(smm::EvolutionName(12)) == u8"稳步精进" && std::string(smm::EvolutionName(40)) == u8"速算行者"
+        && std::string(smm::EvolutionName(999)) == u8"永恒之数", "长期等级称谓错误");
     smm::SetLanguage(smm::Language::English);
     Check(std::string(smm::EvolutionName(1)) == "First steps", "英文等级称谓错误");
     Check(std::string(smm::OperationName(smm::Operation::Sequence)) == "Multi-step", "英文题型名称错误");
