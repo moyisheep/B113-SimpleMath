@@ -91,6 +91,8 @@ private:
     Profile profile_;
     Statistics statistics_;
     std::vector<AttemptRecord> history_;
+    std::vector<std::string> advice_;
+    LevelInfo level_;
     TrainingSettings configuration_;
     TrainingSession session_;
     Page page_ = Page::Practice;
@@ -135,6 +137,13 @@ private:
     bool answeredTodayAtStart_ = false;
     std::string toast_;
     double toastUntil_ = 0.0;
+
+    // Row strings and measurements, rebuilt only when the question changes.
+    bool questionCacheValid_ = false;
+    Question cachedQuestion_;
+    std::string cachedExpression_;
+    std::string cachedAnswer_;
+    HeroMetrics cachedMetrics_;
 
     // Text effects. Times are seconds on the steady clock.
     double questionShownAt_ = 0.0;

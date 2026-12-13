@@ -35,6 +35,8 @@ struct SessionRecord {
 
 struct AttemptRecord {
     std::string createdAt;
+    std::string displayTime;       // prepared by the application for the history table
+    std::string displayExpression;
     Question question;
     int givenAnswer = 0;
     bool correct = false;

@@ -116,6 +116,7 @@ bool App::Initialize(SDL_Window* window, const std::string& databasePath, float 
 
     profile_ = database_.LoadProfile();
     statistics_ = database_.LoadStatistics();
+    advice_ = BuildAdvice();
     todayBase_ = statistics_.todayAnswered;
     streakBase_ = statistics_.dailyStreak;
     answeredTodayAtStart_ = statistics_.todayAnswered > 0;
@@ -235,7 +236,8 @@ void App::Render() {
     const bool popupOpen = popupOpen_;
     if (page_ == Page::Practice && !popupOpen && !paused_) questionElapsed_ += frameDelta_;
 
-    const float target = GetLevelInfo(profile_.totalXp).Fraction();
+    level_ = GetLevelInfo(profile_.totalXp);
+    const float target = level_.Fraction();
     xpFractionShown_ += (target - xpFractionShown_) * (1.0f - std::exp(-frameDelta_ * 9.0f));
     if (std::fabs(target - xpFractionShown_) < 0.002f) xpFractionShown_ = target;
 
@@ -290,7 +292,7 @@ void App::RenderHeader(const Layout& layout) {
     const float s = uiScale_;
     const float x = origin.x + layout.left;
     const float top = origin.y;
-    const LevelInfo level = GetLevelInfo(profile_.totalXp);
+    const LevelInfo& level = level_;
 
     // Experience hairline: the whole window is the progress bar.
     const float barHeight = 3.0f * s;
@@ -501,14 +503,25 @@ void App::RenderPractice(const Layout& layout) {
     }
 
     const Question& question = session_.currentQuestion();
-    const std::string expression = question.Expression() + " =";
-    const std::string answerText = std::to_string(question.answer);
     const float centerX = origin.x + layout.left + layout.width * 0.5f;
     const float centerY = origin.y + layout.top + (layout.bottom - layout.top) * 0.47f;
 
-    // The whole row is "expression = answer". Its size follows the available width.
+    // The whole row is "expression = answer". Its size follows the available
+    // width. The strings and their measurements are rebuilt only when the
+    // question changes, not on every frame.
     const float baseSize = kHeroSize * s;
-    const HeroMetrics metrics = MeasureHero(expression, answerText, baseSize);
+    if (!questionCacheValid_ || question.left != cachedQuestion_.left
+        || question.right != cachedQuestion_.right || question.answer != cachedQuestion_.answer
+        || question.difficulty != cachedQuestion_.difficulty
+        || question.operation != cachedQuestion_.operation) {
+        cachedQuestion_ = question;
+        cachedExpression_ = question.Expression() + " =";
+        cachedAnswer_ = std::to_string(question.answer);
+        cachedMetrics_ = MeasureHero(cachedExpression_, cachedAnswer_, baseSize);
+        questionCacheValid_ = true;
+    }
+    const std::string& expression = cachedExpression_;
+    const HeroMetrics& metrics = cachedMetrics_;
     const float maxRowWidth = layout.width - 40.0f * s;
     const float size = std::max(baseSize * std::min(1.0f, maxRowWidth / std::max(1.0f, metrics.rowWidth)),
         kHeroMinSize * s);
@@ -718,7 +731,7 @@ void App::RenderFooter(const Layout& layout) {
     std::snprintf(buffer, sizeof(buffer), u8"连击 %d", session_.streak());
     piece(buffer, session_.streak() >= 2 ? palette_.accent : palette_.muted, captionSize * pulse);
 
-    const LevelInfo level = GetLevelInfo(profile_.totalXp);
+    const LevelInfo& level = level_;
     if (level.level >= 1000) {
         std::snprintf(buffer, sizeof(buffer), u8"已抵达最高等级");
     } else {
@@ -895,11 +908,17 @@ void App::RetryPendingAttempts() {
 
 void App::RefreshStatistics() {
     statistics_ = database_.LoadStatistics();
+    advice_ = BuildAdvice();
 }
 
 void App::RefreshHistory() {
     history_ = database_.LoadRecentAttempts(1000, historyRange_ == 1 ? 7 : historyRange_ == 2 ? 30 : 0);
+    for (AttemptRecord& record : history_) {
+        record.displayTime = ShortTime(record.createdAt);
+        record.displayExpression = record.question.Expression() + " = " + std::to_string(record.question.answer);
+    }
     statistics_ = database_.LoadStatistics();
+    advice_ = BuildAdvice();
 }
 
 void App::Navigate(Page page) {
@@ -1036,7 +1055,7 @@ void App::RenderStatistics(const Layout& layout) {
     ImGui::PushFont(fonts_.heading);
     ImGui::TextUnformatted(u8"训练统计");
     ImGui::PopFont();
-    ImGui::TextDisabled(u8"首答 = 这道题第一次提交就答对。速度取中位数，个别慢题不会拉偏结论。");
+    ImGui::TextDisabled(u8"首答 = 这道题第一次提交。速度取首答答对题的中位数，个别慢题不会拉偏结论。");
     ImGui::Dummy(ImVec2(0.0f, 6.0f * s));
 
     struct Tile {
@@ -1058,12 +1077,12 @@ void App::RenderStatistics(const Layout& layout) {
     std::snprintf(tiles[1].sub, sizeof(tiles[1].sub), u8"首答答对 %d / %d",
         statistics_.firstTryCorrect, statistics_.firstSubmissions);
     tiles[2].label = u8"首答中位耗时";
-    if (statistics_.firstTryCorrect > 0) {
+    if (statistics_.medianSamples > 0) {
         std::snprintf(tiles[2].value, sizeof(tiles[2].value), u8"%.1f 秒", statistics_.averageSeconds);
     } else {
         std::snprintf(tiles[2].value, sizeof(tiles[2].value), u8"—");
     }
-    std::snprintf(tiles[2].sub, sizeof(tiles[2].sub), u8"来自 %d 道首答答对题", statistics_.firstTryCorrect);
+    std::snprintf(tiles[2].sub, sizeof(tiles[2].sub), u8"最近 %d 道首答答对题", statistics_.medianSamples);
     tiles[3].label = u8"最高连击";
     std::snprintf(tiles[3].value, sizeof(tiles[3].value), "%d", statistics_.bestStreak);
     if (statistics_.dailyStreak > 0) {
@@ -1074,7 +1093,7 @@ void App::RenderStatistics(const Layout& layout) {
 
     const float tileGap = 14.0f * s;
     const float tileWidth = (width - tileGap * 3.0f) / 4.0f;
-    const float tileHeight = 120.0f * s;
+    const float tileHeight = 100.0f * s;
     for (int index = 0; index < 4; ++index) {
         if (index > 0) ImGui::SameLine(0.0f, tileGap);
         ImGui::PushStyleColor(ImGuiCol_ChildBg, palette_.surface);
@@ -1091,7 +1110,7 @@ void App::RenderStatistics(const Layout& layout) {
     // Last seven days: one bar per day, the median first-try time underneath.
     ImGui::Dummy(ImVec2(0.0f, 14.0f * s));
     ImGui::PushStyleColor(ImGuiCol_ChildBg, palette_.surface);
-    ImGui::BeginChild("WeekChart", ImVec2(width, 214.0f * s), ImGuiChildFlags_None);
+    ImGui::BeginChild("WeekChart", ImVec2(width, 196.0f * s), ImGuiChildFlags_None);
     ImGui::TextUnformatted(u8"最近 7 天");
     ImGui::TextDisabled(u8"柱高 = 提交数 · 柱下 = 首答中位耗时");
     const ImVec2 plot = ImGui::GetCursorScreenPos();
@@ -1101,12 +1120,15 @@ void App::RenderStatistics(const Layout& layout) {
         ImDrawList* draw = ImGui::GetWindowDrawList();
         const float captionSize = fonts_.caption->FontSize;
         const float labelHeight = captionSize * 1.36f;
-        const float barMax = 56.0f * s;
-        const float floorY = plot.y + labelHeight + barMax + 6.0f * s;
+        const float barMax = 72.0f * s;
+        const float topY = plot.y + labelHeight;
+        const float floorY = topY + barMax + 6.0f * s;
         int peak = 1;
         for (const DailyStat& day : statistics_.week) peak = std::max(peak, day.answered);
         const float column = plotWidth / 7.0f;
-        const float barWidth = std::min(34.0f * s, column * 0.5f);
+        const float barWidth = std::min(38.0f * s, column * 0.5f);
+        draw->AddLine(ImVec2(plot.x, topY), ImVec2(plot.x + plotWidth, topY), Rgba(palette_.hairline), 1.0f);
+        draw->AddLine(ImVec2(plot.x, floorY), ImVec2(plot.x + plotWidth, floorY), Rgba(palette_.hairline), 1.0f);
         for (std::size_t index = 0; index < statistics_.week.size() && index < 7; ++index) {
             const DailyStat& day = statistics_.week[index];
             const float center = plot.x + column * (static_cast<float>(index) + 0.5f);
@@ -1121,9 +1143,6 @@ void App::RenderStatistics(const Layout& layout) {
                 std::snprintf(count, sizeof(count), "%d", day.answered);
                 DrawCentered(draw, fonts_.caption, captionSize, center, floorY - barHeight - labelHeight,
                     Rgba(palette_.inkSoft), count);
-            } else {
-                draw->AddRectFilled(ImVec2(center - barWidth * 0.5f, floorY - 2.0f * s),
-                    ImVec2(center + barWidth * 0.5f, floorY), Rgba(palette_.hairline), s);
             }
             DrawCentered(draw, fonts_.caption, captionSize, center, floorY + 6.0f * s,
                 Rgba(today ? palette_.inkSoft : palette_.muted), day.day.c_str());
@@ -1138,57 +1157,81 @@ void App::RenderStatistics(const Layout& layout) {
     ImGui::EndChild();
     ImGui::PopStyleColor();
 
-    // Speed by operation and difficulty.
+    // Speed by operation, digit count and difficulty.
     ImGui::Dummy(ImVec2(0.0f, 14.0f * s));
     ImGui::TextUnformatted(u8"专项速度");
-    ImGui::TextDisabled(u8"同一题型、同一难度：全部历史与最近 20 题的中位耗时对比。负数表示变快。");
+    ImGui::TextDisabled(u8"同一题型、位数和难度：最近 1000 题与最近 20 题的中位耗时对比。负数表示变快。");
     if (statistics_.operations.empty()) {
         ImGui::TextDisabled(u8"完成几道题后，这里会出现你的专项分析。");
-    } else if (ImGui::BeginTable("Skills", 7, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
-        ImGui::TableSetupColumn(u8"题型");
-        ImGui::TableSetupColumn(u8"难度");
-        ImGui::TableSetupColumn(u8"题数");
-        ImGui::TableSetupColumn(u8"首答正确率");
-        ImGui::TableSetupColumn(u8"历史中位");
-        ImGui::TableSetupColumn(u8"近期中位");
-        ImGui::TableSetupColumn(u8"趋势");
-        ImGui::TableHeadersRow();
+    } else {
+        double slowest = 0.1;
         for (const OperationStat& stat : statistics_.operations) {
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn(); ImGui::TextUnformatted(OperationName(stat.operation));
-            ImGui::TableNextColumn(); ImGui::Text("%d", stat.difficulty);
-            ImGui::TableNextColumn(); ImGui::Text("%d", stat.answered);
-            ImGui::TableNextColumn();
-            if (stat.firstTry > 0) ImGui::Text("%.0f%%", 100.0 * stat.firstTryCorrect / stat.firstTry);
-            else ImGui::TextDisabled(u8"—");
-            ImGui::TableNextColumn();
-            if (stat.samples > 0) ImGui::Text(u8"%.1f 秒", stat.medianSeconds);
-            else ImGui::TextDisabled(u8"—");
-            ImGui::TableNextColumn();
-            if (stat.recentSamples > 0) ImGui::Text(u8"%.1f 秒", stat.recentMedianSeconds);
-            else ImGui::TextDisabled(u8"—");
-            ImGui::TableNextColumn();
-            if (stat.samples >= 10 && stat.recentSamples >= 5) {
-                if (stat.speedChange <= -0.03) {
-                    ImGui::TextColored(palette_.correct, u8"↓ %.0f%%", -stat.speedChange * 100.0);
-                } else if (stat.speedChange >= 0.03) {
-                    ImGui::TextColored(palette_.wrong, u8"↑ %.0f%%", stat.speedChange * 100.0);
-                } else {
-                    ImGui::TextDisabled(u8"持平");
-                }
-            } else {
-                ImGui::TextDisabled(u8"积累中");
-            }
+            if (stat.recentSamples > 0) slowest = std::max(slowest, stat.recentMedianSeconds);
         }
-        ImGui::EndTable();
+        if (ImGui::BeginTable("Skills", 8, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
+            ImGui::TableSetupColumn(u8"题型");
+            ImGui::TableSetupColumn(u8"位数");
+            ImGui::TableSetupColumn(u8"难度");
+            ImGui::TableSetupColumn(u8"题数");
+            ImGui::TableSetupColumn(u8"首答正确率");
+            ImGui::TableSetupColumn(u8"历史中位");
+            ImGui::TableSetupColumn(u8"近期中位");
+            ImGui::TableSetupColumn(u8"趋势");
+            ImGui::TableHeadersRow();
+            for (const OperationStat& stat : statistics_.operations) {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn(); ImGui::TextUnformatted(OperationName(stat.operation));
+                ImGui::TableNextColumn();
+                if (stat.digits > 0) ImGui::Text("%d", stat.digits);
+                else ImGui::TextDisabled(u8"—");
+                ImGui::TableNextColumn(); ImGui::Text("%d", stat.difficulty);
+                ImGui::TableNextColumn(); ImGui::Text("%d", stat.answered);
+                ImGui::TableNextColumn();
+                if (stat.firstTry > 0) ImGui::Text("%.0f%%", 100.0 * stat.firstTryCorrect / stat.firstTry);
+                else ImGui::TextDisabled(u8"—");
+                ImGui::TableNextColumn();
+                if (stat.samples > 0) ImGui::Text(u8"%.1f 秒", stat.medianSeconds);
+                else ImGui::TextDisabled(u8"—");
+                ImGui::TableNextColumn();
+                if (stat.recentSamples > 0) {
+                    ImGui::Text(u8"%.1f 秒", stat.recentMedianSeconds);
+                    // A bar makes the slowest specialisations obvious at a glance.
+                    const float barWidth = std::min(ImGui::GetContentRegionAvail().x, 96.0f * s);
+                    const ImVec2 bar = ImGui::GetCursorScreenPos();
+                    const float barHeight = 4.0f * s;
+                    const float filled = barWidth * static_cast<float>(
+                        std::min(1.0, stat.recentMedianSeconds / slowest));
+                    ImDrawList* draw = ImGui::GetWindowDrawList();
+                    draw->AddRectFilled(bar, ImVec2(bar.x + barWidth, bar.y + barHeight),
+                        Rgba(palette_.hairline), barHeight * 0.5f);
+                    draw->AddRectFilled(bar, ImVec2(bar.x + filled, bar.y + barHeight),
+                        Rgba(palette_.accent, 0.75f), barHeight * 0.5f);
+                    ImGui::Dummy(ImVec2(barWidth, barHeight));
+                } else {
+                    ImGui::TextDisabled(u8"—");
+                }
+                ImGui::TableNextColumn();
+                if (stat.samples >= 10 && stat.recentSamples >= 5) {
+                    if (stat.speedChange <= -0.03) {
+                        ImGui::TextColored(palette_.correct, u8"↓ %.0f%%", -stat.speedChange * 100.0);
+                    } else if (stat.speedChange >= 0.03) {
+                        ImGui::TextColored(palette_.wrong, u8"↑ %.0f%%", stat.speedChange * 100.0);
+                    } else {
+                        ImGui::TextDisabled(u8"持平");
+                    }
+                } else {
+                    ImGui::TextDisabled(u8"积累中");
+                }
+            }
+            ImGui::EndTable();
+        }
     }
 
-    const std::vector<std::string> advice = BuildAdvice();
     ImGui::Dummy(ImVec2(0.0f, 14.0f * s));
     ImGui::PushStyleColor(ImGuiCol_ChildBg, palette_.surface);
-    ImGui::BeginChild("Advice", ImVec2(width, (54.0f + 30.0f * advice.size()) * s), ImGuiChildFlags_None);
+    ImGui::BeginChild("Advice", ImVec2(width, (54.0f + 30.0f * advice_.size()) * s), ImGuiChildFlags_None);
     ImGui::TextUnformatted(u8"下一步建议");
-    for (const std::string& line : advice) ImGui::TextColored(palette_.inkSoft, "%s", line.c_str());
+    for (const std::string& line : advice_) ImGui::TextColored(palette_.inkSoft, "%s", line.c_str());
     ImGui::EndChild();
     ImGui::PopStyleColor();
 
@@ -1238,10 +1281,11 @@ void App::RenderHistory(const Layout& layout) {
     ImGui::TextDisabled(u8"显示最近 %d 条（最多读取最近 1000 条）", visible);
 
     const float tableHeight = std::max(220.0f * s, ImGui::GetContentRegionAvail().y * 0.55f);
-    if (ImGui::BeginTable("Attempts", 7, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg
+    if (ImGui::BeginTable("Attempts", 8, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg
         | ImGuiTableFlags_ScrollY, ImVec2(width, tableHeight))) {
         ImGui::TableSetupColumn(u8"时间");
         ImGui::TableSetupColumn(u8"题目");
+        ImGui::TableSetupColumn(u8"位数");
         ImGui::TableSetupColumn(u8"你的答案");
         ImGui::TableSetupColumn(u8"结果");
         ImGui::TableSetupColumn(u8"首答");
@@ -1252,9 +1296,11 @@ void App::RenderHistory(const Layout& layout) {
         for (const AttemptRecord& record : history_) {
             if (!matches(record)) continue;
             ImGui::TableNextRow();
-            ImGui::TableNextColumn(); ImGui::TextUnformatted(ShortTime(record.createdAt).c_str());
+            ImGui::TableNextColumn(); ImGui::TextUnformatted(record.displayTime.c_str());
+            ImGui::TableNextColumn(); ImGui::TextUnformatted(record.displayExpression.c_str());
             ImGui::TableNextColumn();
-            ImGui::Text("%s = %d", record.question.Expression().c_str(), record.question.answer);
+            if (record.question.digits > 0) ImGui::Text("%d", record.question.digits);
+            else ImGui::TextDisabled(u8"—");
             ImGui::TableNextColumn(); ImGui::Text("%d", record.givenAnswer);
             ImGui::TableNextColumn();
             ImGui::TextColored(record.correct ? palette_.correct : palette_.wrong, "%s",
@@ -1269,6 +1315,9 @@ void App::RenderHistory(const Layout& layout) {
 
     ImGui::Dummy(ImVec2(0.0f, 10.0f * s));
     ImGui::TextUnformatted(u8"训练汇总");
+    if (statistics_.recentSessions.empty()) {
+        ImGui::TextDisabled(u8"本次训练结束后会出现在这里。");
+    }
     if (ImGui::BeginTable("Sessions", 5, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
         ImGui::TableSetupColumn(u8"开始时间");
         ImGui::TableSetupColumn(u8"提交 / 答对");
