@@ -165,6 +165,7 @@ const char* Question::Title() const {
 
 std::string Question::Expression() const {
     if (!prompt.empty()) return prompt;
+    if (operation == Operation::Sequence && terms.empty()) return std::to_string(left);
     if (operation == Operation::Square) return std::to_string(left) + u8"²";
     if (operation == Operation::SquareRoot) return u8"√" + std::to_string(left);
     if (operation == Operation::Percentage) {

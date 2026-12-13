@@ -494,7 +494,8 @@ std::vector<AttemptRecord> Database::LoadRecentAttempts(int limit, int days) {
         record.storedExpression = ColumnText(statement.get(), 13);
         record.question.subject = static_cast<Subject>(sqlite3_column_int(statement.get(), 14));
         record.question.topic = sqlite3_column_int(statement.get(), 15);
-        if (record.question.topic >= 100) record.question.prompt = record.storedExpression;
+        // History shows the text that was saved with the attempt.
+        record.question.prompt = record.storedExpression;
         records.push_back(std::move(record));
     }
     return records;
@@ -712,9 +713,10 @@ std::vector<Question> Database::LoadReviewQuestions(int limit) {
         question.left = sqlite3_column_int(statement.get(), 6);
         question.right = sqlite3_column_int(statement.get(), 7);
         const std::string expression = ColumnText(statement.get(), 0);
-        if (question.topic >= 100) {
-            question.prompt = expression; // subject topics are shown exactly as they were asked
-        }
+        // The question is shown exactly as it was asked. A multi-step
+        // expression cannot be rebuilt from two operands, so the saved text
+        // is what counts for every kind of question.
+        question.prompt = expression;
         questions.push_back(question);
     }
     return questions;

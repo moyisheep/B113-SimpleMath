@@ -429,6 +429,78 @@ void TestReplay() {
 }
 
 // Accounts are nothing but a name; experience and history stay apart.
+// A question read back from the database is shown and judged exactly as it
+// was asked, whatever its kind: a multi-step expression cannot be rebuilt
+// from two operands, so it must come back with its own text.
+void TestReplayStorage() {
+    const auto directory = std::filesystem::current_path() / "core-test";
+    std::filesystem::create_directories(directory);
+    const auto path = directory / "simple_math_replay_tests.db";
+    const auto wal = std::filesystem::path(path.string() + "-wal");
+    const auto shm = std::filesystem::path(path.string() + "-shm");
+    std::filesystem::remove(path);
+    std::filesystem::remove(wal);
+    std::filesystem::remove(shm);
+    {
+        smm::Database database;
+        Check(database.Open(path.string()), "回练测试数据库应能创建");
+        smm::TrainingSettings settings;
+        Check(database.BeginSession(settings), "回练测试训练应能创建");
+        smm::Attempt attempt;
+        attempt.eventId = 1;
+        attempt.question.subject = smm::Subject::Arithmetic;
+        attempt.question.topic = static_cast<int>(smm::Operation::Sequence);
+        attempt.question.operation = smm::Operation::Sequence;
+        attempt.question.terms = { 3, 5, 8, 9 };
+        attempt.question.operators = "+-+";
+        attempt.question.left = 3;
+        attempt.question.right = 5;
+        attempt.question.answer = 9.0;
+        attempt.question.exact = true;
+        attempt.question.difficulty = 4;
+        attempt.question.digits = 1;
+        attempt.givenAnswer = 10.0;
+        attempt.correct = false;
+        attempt.firstTry = true;
+        attempt.elapsedSeconds = 3.0;
+        Check(database.SaveAttempt(attempt, 0, 0), "多步错题应能保存");
+
+        const std::string expected = u8"3 + 5 − 8 + 9";
+        const auto review = database.LoadReviewQuestions(10);
+        Check(review.size() == 1, "多步错题应能读回");
+        const auto recent = database.LoadRecentAttempts(10);
+        Check(recent.size() == 1, "多步记录应能读回");
+        if (review.size() == 1 && recent.size() == 1) {
+            const smm::Question& question = review.front();
+            Check(question.Expression() == expected, "多步错题应原样读回: " + question.Expression());
+            Check(smm::Accepts(question, 9.0) && !smm::Accepts(question, 10.0), "多步错题应能判对");
+            Check(recent.front().question.Expression() == expected, "历史里的多步题应原样读回");
+        }
+
+        smm::TrainingSession session;
+        settings.mode = smm::TrainingMode::Continuous;
+        settings.subject = smm::Subject::Arithmetic;
+        settings.difficulty = 3;
+        session.Start(settings);
+        session.SeedReplay(review);
+        bool seen = false;
+        for (int index = 0; index < 300 && !seen; ++index) {
+            session.Advance();
+            if (session.IsReplay()) {
+                seen = true;
+                Check(session.currentQuestion().Expression() == expected, "回练时应显示原题");
+                Check(session.IsCorrect(9.0), "回练时应能判对");
+            } else {
+                session.SubmitAnswer(session.currentQuestion().answer, 1.0);
+            }
+        }
+        Check(seen, "读回的错题应能被回练");
+    }
+    std::filesystem::remove(path);
+    std::filesystem::remove(wal);
+    std::filesystem::remove(shm);
+}
+
 void TestAccounts() {
     const auto directory = std::filesystem::current_path() / "core-test";
     std::filesystem::create_directories(directory);
@@ -831,6 +903,7 @@ int main(int argc, char** argv) {
     TestRetryAndContinuous();
     TestMixedSubjects();
     TestReplay();
+    TestReplayStorage();
     TestAccounts();
     TestDatabase();
     TestTopicStorage();

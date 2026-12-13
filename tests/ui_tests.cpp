@@ -9,9 +9,12 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <csignal>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <thread>
@@ -20,6 +23,9 @@
 #if defined(_WIN32)
 #define NOMINMAX
 #include <windows.h>
+#endif
+#if defined(_MSC_VER)
+#include <crtdbg.h>
 #endif
 
 
@@ -89,6 +95,92 @@ bool HasWindow(const char* prefix) {
     return false;
 }
 
+// Progress trace. Set SMM_TRACE to a file name to see where a run stopped.
+// Every line is flushed at once, so the last line is the last thing that ran.
+std::ofstream* TraceFile() {
+    static std::ofstream* file = nullptr;
+    if (!file) {
+        file = new std::ofstream();
+#if defined(_MSC_VER)
+        char* path = nullptr;
+        size_t size = 0;
+        if (_dupenv_s(&path, &size, "SMM_TRACE") == 0 && path != nullptr) {
+            file->open(path, std::ios::app);
+            free(path);
+        }
+#else
+        const char* path = std::getenv("SMM_TRACE");
+        if (path) file->open(path, std::ios::app);
+#endif
+    }
+    return file;
+}
+
+void Trace(const std::string& step) {
+    std::ofstream* file = TraceFile();
+    if (!file->is_open()) return;
+    *file << step << std::endl;
+}
+
+SDL_AssertState TraceSdlAssert(const SDL_AssertData* data, void*) {
+    Trace(std::string("sdl assert: ") + (data->filename ? data->filename : "") + ":"
+        + std::to_string(data->linenum) + " " + (data->function ? data->function : "")
+        + " [" + (data->condition ? data->condition : "") + "]");
+    return SDL_ASSERTION_ABORT;
+}
+
+#if defined(_MSC_VER)
+int TraceCrtReport(int reportType, char* message, int* returnValue) {
+    Trace("crt report " + std::to_string(reportType) + ": " + (message ? message : ""));
+    if (returnValue) *returnValue = 0;
+    return 0;
+}
+#endif
+
+#if defined(_WIN32)
+LONG WINAPI TraceCrash(EXCEPTION_POINTERS* info) {
+    const EXCEPTION_RECORD* record = info->ExceptionRecord;
+    Trace("seh code " + std::to_string(static_cast<unsigned long>(record->ExceptionCode))
+        + " at " + std::to_string(reinterpret_cast<unsigned long long>(record->ExceptionAddress)));
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
+
+// Every way a process can end without a message leaves a line in the trace.
+void InstallExitHooks() {
+    std::atexit([] { Trace("atexit"); });
+    std::set_terminate([] {
+        Trace("std::terminate");
+        try {
+            if (std::current_exception()) std::rethrow_exception(std::current_exception());
+            Trace("terminate: no exception");
+        } catch (const std::exception& error) {
+            Trace(std::string("terminate: ") + error.what());
+        } catch (...) {
+            Trace("terminate: unknown exception");
+        }
+        std::abort();
+    });
+    std::signal(SIGABRT, [](int) {
+        Trace("SIGABRT");
+        std::signal(SIGABRT, SIG_DFL);
+        std::raise(SIGABRT);
+    });
+    SDL_SetAssertionHandler(TraceSdlAssert, nullptr);
+#if defined(_MSC_VER)
+    _CrtSetReportHook(TraceCrtReport);
+    _CrtSetReportMode(_CRT_WARN, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_WARN, _CRTDBG_FILE_STDERR);
+    _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+    _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+#endif
+#if defined(_WIN32)
+    SetUnhandledExceptionFilter(TraceCrash);
+#endif
+}
+
 struct Harness {
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
@@ -96,8 +188,10 @@ struct Harness {
     float scale = 1.0f;
     std::filesystem::path shots;
     std::string pendingShot;
+    long long frames = 0;
 
     void Frame() {
+        Trace("f" + std::to_string(++frames) + " begin");
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             if (!app.HandleEvent(event)) ImGui_ImplSDL3_ProcessEvent(&event);
@@ -125,6 +219,7 @@ struct Harness {
             pendingShot.clear();
         }
         SDL_RenderPresent(renderer);
+        Trace("f" + std::to_string(frames) + " end");
     }
 
     void Frames(int count) {
@@ -382,8 +477,10 @@ void RunChecks(Harness& h) {
     if (root) {
         Check(root->ScrollMax.y <= 0.0f && root->ScrollMax.x <= 0.0f, "the first screen must not scroll");
     }
+    Trace("start");
     h.Shot("01-start");
 
+    Trace("wrong");
     // Wrong answer of the right length: judged at once, shown shaking, then cleared.
     const smm::Question first = app.TestQuestion();
     const std::string firstExpression = first.Expression();
@@ -400,6 +497,7 @@ void RunChecks(Harness& h) {
     Check(app.TestQuestion().Expression() == firstExpression, "the question must still be the same");
     Check(h.AnswerActive(), "the field must be ready for the retry");
 
+    Trace("correct");
     // Correct answer: the next question is ready immediately.
     h.Type(first.AnswerText());
     Check(app.TestXp() > 0, "a correct answer must raise experience");
@@ -422,6 +520,7 @@ void RunChecks(Harness& h) {
     }
     Check(advanced, "correct answers must lead to new questions");
 
+    Trace("stray");
     // A digit typed right after the answer belongs to the previous question.
     h.Wait(0.3);
     const int answeredBefore = app.TestAnswered();
@@ -429,6 +528,7 @@ void RunChecks(Harness& h) {
     Check(app.TestAnswered() == answeredBefore + 1, "only the answer itself may be submitted");
     Check(app.TestAnswerBuffer().empty(), "the stray digit must be dropped");
 
+    Trace("streak");
     // Streak milestone.
     for (int index = 0; index < 8 && app.TestStreak() < 5; ++index) {
         h.Wait(0.25);
@@ -439,6 +539,7 @@ void RunChecks(Harness& h) {
     h.Wait(0.15);
     h.Shot("04-streak");
 
+    Trace("level");
     // Level up.
     for (int index = 0; index < 12 && !app.TestBannerVisible(); ++index) {
         h.Wait(0.25);
@@ -451,6 +552,7 @@ void RunChecks(Harness& h) {
     h.Wait(0.6);
     h.Shot("06-unlock");
 
+    Trace("enter");
     // Enter mode: nothing is judged before Enter, and Enter keeps the field active.
     app.TestSetAutoJudge(false);
     h.Wait(0.3);
@@ -475,6 +577,7 @@ void RunChecks(Harness& h) {
         "the wrong answer must be cleared and the question kept");
     app.TestSetAutoJudge(true);
 
+    Trace("settings");
     // Settings: opens from the header, closes on an outside click, focus returns.
     h.Click(app.TestNavCenter(3));
     h.Frames(2);
@@ -491,7 +594,8 @@ void RunChecks(Harness& h) {
         int conflicts = 0;
         if (popup) {
             for (float y = popup->Pos.y + 20; y < popup->Pos.y + popup->Size.y - 10; y += 25) {
-                for (float x = popup->Pos.x + 20; x < popup->Pos.x + popup->Size.x - 10; x += 35) {
+                Trace("sweep row " + std::to_string(static_cast<int>(y)));
+            for (float x = popup->Pos.x + 20; x < popup->Pos.x + popup->Size.x - 10; x += 35) {
                     h.Hover(ImVec2(x, y));
                     if (ImGui::GetCurrentContext()->DebugDrawIdConflictsCount != 0) ++conflicts;
                 }
@@ -515,6 +619,7 @@ void RunChecks(Harness& h) {
     Check(!app.TestPopupOpen(), "clicking outside must close the settings");
     Check(h.AnswerActive(), "closing the settings must return focus to the answer field");
 
+    Trace("digits");
     // A fixed digit count: the next question must have that many digits.
     app.TestSetSubject(smm::Subject::Arithmetic, 0);
     app.TestSetDigits(3);
@@ -530,6 +635,7 @@ void RunChecks(Harness& h) {
     h.Wait(0.3);
     Check(app.TestDigits() == 0, "the digit count must return to automatic");
 
+    Trace("stats");
     // Statistics and history.
     h.Click(app.TestNavCenter(1));
     h.Frames(3);
@@ -543,6 +649,7 @@ void RunChecks(Harness& h) {
     h.Frames(3);
     Check(h.AnswerActive(), "returning to practice must focus the answer field");
 
+    Trace("decimals");
     // A higher fixed difficulty brings decimals, irrational answers and
     // multi-term questions.
     app.TestSetSubject(smm::Subject::Arithmetic, 0);
@@ -557,6 +664,7 @@ void RunChecks(Harness& h) {
         }
         sawDecimal = true;
         h.Wait(0.35);
+        Trace("decimal " + std::to_string(index));
         h.Shot("03d-decimal");
         const int correctBefore = app.TestCorrect();
         h.Type(question.AnswerText());
@@ -586,9 +694,11 @@ void RunChecks(Harness& h) {
     h.Shot("03e-circle");
     app.TestSetOperation(smm::Operation::Mixed);
 
+    Trace("topics");
     // Subject topics: numbers and operators only, labelled with their subject.
     for (smm::Subject subject : { smm::Subject::Physics, smm::Subject::Chemistry, smm::Subject::Circuits,
         smm::Subject::Biology, smm::Subject::Computing }) {
+        Trace("topic subject " + std::to_string(static_cast<int>(subject)));
         app.TestSetSubject(subject, 0);
         h.Wait(0.25);
         h.Type(app.TestQuestion().AnswerText());
@@ -602,6 +712,7 @@ void RunChecks(Harness& h) {
     }
     app.TestSetSubject(smm::Subject::Mixed, 0);
 
+    Trace("dark");
     // Dark theme with both kinds of feedback.
     app.TestSetDark(true);
     h.Frames(3);
@@ -614,6 +725,7 @@ void RunChecks(Harness& h) {
     h.Shot("12-dark-correct");
     app.TestSetDark(false);
 
+    Trace("language");
     // The interface follows the language setting at once.
     app.TestSetLanguage(smm::Language::English);
     h.Frames(3);
@@ -624,20 +736,24 @@ void RunChecks(Harness& h) {
     Check(app.TestLanguage() == smm::Language::Chinese, "the language must switch back to Chinese");
 
     // Smallest supported window.
+    Trace("accounts");
     // Accounts: a name is all it takes, and experience stays with its account.
     const std::string firstAccount = app.TestAccountName();
     Check(!firstAccount.empty(), "an account must have a name");
     const int xpBefore = app.TestXp();
+    Trace("switch to new account");
     app.TestSwitchAccount(u8"测试账号");
     h.Frames(3);
     Check(app.TestAccountName() == u8"测试账号", "a new name must create a new account");
     Check(app.TestXp() == 0 && app.TestAccountCount() == 2, "a new account starts without experience");
     h.Shot("15-account");
+    Trace("switch back");
     app.TestSwitchAccount(firstAccount);
     h.Frames(3);
     Check(app.TestAccountName() == firstAccount && app.TestXp() == xpBefore,
         "switching back must restore the account and its experience");
 
+    Trace("small");
     // Smallest supported window.
     h.Wait(0.4);
     SDL_SetWindowSize(h.window, static_cast<int>(720 * h.scale), static_cast<int>(560 * h.scale));
@@ -691,6 +807,7 @@ static int RunTests() {
     SDL_SetRenderVSync(renderer, 0);
     SDL_ShowWindow(window);
 
+    Trace("run: window ready");
     int result = 0;
     int savedXp = 0;
     {
@@ -707,6 +824,7 @@ static int RunTests() {
             std::cerr << "application initialization failed\n";
             result = 1;
         } else {
+            Trace("run: checks");
             RunChecks(h);
 #if defined(_WIN32)
             char* realInput = nullptr;
@@ -718,12 +836,14 @@ static int RunTests() {
 #endif
             savedXp = h.app.TestXp();
         }
+        Trace("run: shutdown first app");
         h.app.Shutdown();
         ImGui_ImplSDLRenderer3_Shutdown();
         ImGui_ImplSDL3_Shutdown();
         ImGui::DestroyContext();
     }
     {
+        Trace("run: restart");
         // Restart on the same data: experience and settings must be intact.
         ImGui::CreateContext();
         ImGui::GetIO().IniFilename = nullptr;
@@ -743,12 +863,14 @@ static int RunTests() {
             Check(h.AnswerActive(), "the field must be active after a restart");
             Check(h.app.TestAnswerBuffer().empty(), "the field must start empty");
         }
+        Trace("run: shutdown first app");
         h.app.Shutdown();
         ImGui_ImplSDLRenderer3_Shutdown();
         ImGui_ImplSDL3_Shutdown();
         ImGui::DestroyContext();
     }
 
+    Trace("run: cleanup");
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     SDL_Quit();
@@ -762,11 +884,14 @@ static int RunTests() {
     }
     std::cout << "UI checks passed: open and type, automatic next question, retry, effects, "
         "pages, small window and restart.\n";
+    Trace("run: end");
     return result;
 }
 
 // A failure that leaves no message is hard to place; this names an exception.
 int main() {
+    InstallExitHooks();
+    Trace("main: start");
     try {
         return RunTests();
     } catch (const std::exception& error) {
