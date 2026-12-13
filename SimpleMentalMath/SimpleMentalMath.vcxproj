@@ -89,11 +89,15 @@
   <ItemGroup>
     <ClCompile Include="main.cpp" />
     <ClCompile Include="App.cpp" />
+    <ClCompile Include="Theme.cpp" />
+    <ClCompile Include="Effects.cpp" />
     <ClCompile Include="Training.cpp" />
     <ClCompile Include="Database.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="App.h" />
+    <ClInclude Include="Theme.h" />
+    <ClInclude Include="Effects.h" />
     <ClInclude Include="Training.h" />
     <ClInclude Include="Database.h" />
   </ItemGroup>

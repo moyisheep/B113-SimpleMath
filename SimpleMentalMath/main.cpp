@@ -6,15 +6,13 @@
 #include <imgui_impl_sdl3.h>
 #include <imgui_impl_sdlrenderer3.h>
 
-#include <algorithm>
 #include <string>
 
 namespace {
 
 int ShowError(const std::string& message) {
     SDL_Log("%s", message.c_str());
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Simple Mental Math",
-        message.c_str(), nullptr);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SimpleMath", message.c_str(), nullptr);
     return 1;
 }
 
@@ -27,14 +25,19 @@ int main(int argc, char** argv) {
         return ShowError(std::string(u8"SDL 初始化失败：") + SDL_GetError());
     }
 
-    SDL_Window* window = SDL_CreateWindow(u8"心算突破 · Mental Math", 1280, 800,
-        SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    // The window is created hidden, sized for the display and only then shown,
+    // so it never flashes at the wrong size.
+    SDL_Window* window = SDL_CreateWindow("SimpleMath", 920, 640,
+        SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
     if (!window) {
         const std::string error = SDL_GetError();
         SDL_Quit();
         return ShowError(std::string(u8"窗口创建失败：") + error);
     }
-    SDL_SetWindowMinimumSize(window, 900, 640);
+    const float displayScale = smm::WindowDisplayScale(window);
+    smm::FitWindowToDisplay(window, 920, 640, 720, 560);
+    SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+
     SDL_Renderer* renderer = SDL_CreateRenderer(window, nullptr);
     if (!renderer) {
         const std::string error = SDL_GetError();
@@ -59,10 +62,9 @@ int main(int argc, char** argv) {
     std::string databasePath = preferencePath ? preferencePath : "";
     SDL_free(preferencePath);
     databasePath += "mental_math.db";
-    const float displayScale = std::max(1.0f, SDL_GetWindowDisplayScale(window));
 
     smm::App app;
-    if (!app.Initialize(window, renderer, databasePath, displayScale)) {
+    if (!app.Initialize(window, databasePath, displayScale)) {
         ImGui_ImplSDLRenderer3_Shutdown();
         ImGui_ImplSDL3_Shutdown();
         ImGui::DestroyContext();
@@ -72,11 +74,18 @@ int main(int argc, char** argv) {
         return ShowError(u8"应用初始化失败，请检查数据目录与 SQLite 数据库权限。");
     }
 
+    int savedWidth = 0;
+    int savedHeight = 0;
+    if (app.LoadWindowSize(savedWidth, savedHeight)) {
+        smm::FitWindowToDisplay(window, static_cast<int>(savedWidth / displayScale),
+            static_cast<int>(savedHeight / displayScale), 720, 560);
+    }
+    SDL_ShowWindow(window);
+
     bool running = true;
     while (running) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
-            ImGui_ImplSDL3_ProcessEvent(&event);
             if (event.type == SDL_EVENT_QUIT) running = false;
             if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED
                 && event.window.windowID == SDL_GetWindowID(window)) {
@@ -87,6 +96,7 @@ int main(int argc, char** argv) {
                 const bool fullscreen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
                 SDL_SetWindowFullscreen(window, !fullscreen);
             }
+            if (!app.HandleEvent(event)) ImGui_ImplSDL3_ProcessEvent(&event);
         }
 
         if ((SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) != 0) {
@@ -98,13 +108,18 @@ int main(int argc, char** argv) {
         ImGui::NewFrame();
         app.Render();
         ImGui::Render();
-        SDL_SetRenderDrawColor(renderer, 12, 17, 30, 255);
+        SDL_SetRenderDrawColor(renderer, 248, 246, 241, 255);
         SDL_RenderClear(renderer);
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
         SDL_RenderPresent(renderer);
     }
 
+    int finalWidth = 0;
+    int finalHeight = 0;
+    SDL_GetWindowSize(window, &finalWidth, &finalHeight);
+    app.SaveWindowSize(finalWidth, finalHeight);
     app.Shutdown();
+
     ImGui_ImplSDLRenderer3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();

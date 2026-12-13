@@ -2,7 +2,6 @@
 
 #include "Training.h"
 
-#include <set>
 #include <string>
 #include <vector>
 
@@ -16,10 +15,12 @@ struct Profile {
 };
 
 struct DailyStat {
-    std::string day;
-    int answered = 0;
-    int correct = 0;
+    std::string day;              // MM-DD
+    int answered = 0;             // submissions
+    int firstTry = 0;             // first submissions
+    int firstTryCorrect = 0;      // first submissions that were correct
     int xp = 0;
+    double medianSeconds = 0.0;   // median of first-try correct answers
 };
 
 struct SessionRecord {
@@ -32,22 +33,41 @@ struct SessionRecord {
     double durationSeconds = 0.0;
 };
 
+struct AttemptRecord {
+    std::string createdAt;
+    Question question;
+    int givenAnswer = 0;
+    bool correct = false;
+    bool firstTry = false;
+    int retryCount = 0;
+    double elapsedSeconds = 0.0;
+    int xpEarned = 0;
+};
+
 struct OperationStat {
     Operation operation = Operation::Mixed;
+    int difficulty = 0;
     int answered = 0;
-    int correct = 0;
-    double averageSeconds = 0.0;
+    int firstTry = 0;             // first submissions
+    int firstTryCorrect = 0;
+    int samples = 0;              // first-try correct answers behind the medians
+    int recentSamples = 0;
+    double medianSeconds = 0.0;   // all history
+    double recentMedianSeconds = 0.0; // most recent 20
+    double speedChange = 0.0;     // (recent - history) / history; negative is faster
 };
 
 struct Statistics {
     int totalSessions = 0;
     int totalAnswered = 0;
     int totalCorrect = 0;
+    int firstSubmissions = 0;
+    int firstTryCorrect = 0;
     int bestStreak = 0;
     int todayAnswered = 0;
     int todayCorrect = 0;
     int dailyStreak = 0;
-    double averageSeconds = 0.0;
+    double averageSeconds = 0.0;  // median of first-try correct answers
     std::vector<DailyStat> week;
     std::vector<SessionRecord> recentSessions;
     std::vector<OperationStat> operations;
@@ -67,20 +87,24 @@ public:
 
     Profile LoadProfile();
     Statistics LoadStatistics();
+    std::vector<AttemptRecord> LoadRecentAttempts(int limit, int days = 0);
     bool SaveSession(const SessionSummary& summary, int newTotalXp);
+    bool BeginSession(const TrainingSettings& settings);
+    bool SaveAttempt(const Attempt& attempt, int xpDelta, int streak);
+    bool FinishSession(const SessionSummary& summary);
     std::vector<Question> LoadReviewQuestions(int limit = 20);
-
-    std::set<std::string> LoadAchievements();
-    bool UnlockAchievement(const std::string& id);
 
     int GetSetting(const std::string& key, int fallback);
     bool SetSetting(const std::string& key, int value);
 
 private:
     bool Execute(const char* sql);
+    bool ExecuteIgnoreDuplicate(const char* sql);
     bool CreateSchema();
+    void RepairSessions();
 
     sqlite3* database_ = nullptr;
+    long long activeSessionId_ = 0;
     std::string lastError_;
 };
 

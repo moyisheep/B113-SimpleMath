@@ -12,7 +12,10 @@ enum class Operation {
     Addition = 1,
     Subtraction = 2,
     Multiplication = 3,
-    Division = 4
+    Division = 4,
+    Square = 5,
+    SquareRoot = 6,
+    Percentage = 7
 };
 
 enum class TrainingMode {
@@ -20,7 +23,9 @@ enum class TrainingMode {
     Sprint = 1,
     Survival = 2,
     Adaptive = 3,
-    Review = 4
+    Review = 4,
+    Continuous = 5,
+    Fixed = 6
 };
 
 struct TrainingSettings {
@@ -36,6 +41,7 @@ struct Question {
     int right = 0;
     int answer = 0;
     int difficulty = 1;
+    int retryCount = 0;
     Operation operation = Operation::Addition;
 
     std::string Expression() const;
@@ -56,14 +62,19 @@ struct Attempt {
     Question question;
     int givenAnswer = 0;
     bool correct = false;
+    bool firstTry = false;
+    long long eventId = 0;
+    int retryCount = 0;
     double elapsedSeconds = 0.0;
     int xpEarned = 0;
+    int xpDelta = 0;
 };
 
 struct AnswerResult {
     bool correct = false;
     int correctAnswer = 0;
     int xpGained = 0;
+    int xpDelta = 0;
     bool sessionComplete = false;
 };
 
@@ -71,8 +82,10 @@ struct SessionSummary {
     TrainingSettings settings;
     int answered = 0;
     int correct = 0;
+    int retries = 0;
     int bestStreak = 0;
     int xpEarned = 0;
+    int xpDelta = 0;
     double durationSeconds = 0.0;
     std::vector<Attempt> attempts;
 };
@@ -83,6 +96,10 @@ public:
     void StartReview(const std::vector<Question>& questions);
     AnswerResult SubmitAnswer(int answer, double elapsedSeconds);
     void Advance();
+    void SetOperation(Operation operation);
+    void SetDifficulty(int difficulty);
+    void SetDifficultyCap(int cap);
+    void EnableAdaptive();
     void Finish();
 
     bool active() const { return active_; }
@@ -94,9 +111,12 @@ public:
     int bestStreak() const { return bestStreak_; }
     int lives() const { return lives_; }
     int xpEarned() const { return xpEarned_; }
+    int xpDelta() const { return xpDelta_; }
+    int retries() const { return retries_; }
     int currentDifficulty() const { return currentDifficulty_; }
     const TrainingSettings& settings() const { return settings_; }
     const Question& currentQuestion() const { return currentQuestion_; }
+    const Attempt& lastAttempt() const { return attempts_.back(); }
     SessionSummary Summary(double durationSeconds) const;
 
 private:
@@ -110,12 +130,15 @@ private:
     std::size_t reviewIndex_ = 0;
     double adaptiveSkill_ = 1.0;
     int currentDifficulty_ = 1;
+    int difficultyCap_ = 5;
     int answered_ = 0;
     int correct_ = 0;
+    int retries_ = 0;
     int streak_ = 0;
     int bestStreak_ = 0;
     int lives_ = 3;
     int xpEarned_ = 0;
+    int xpDelta_ = 0;
     bool active_ = false;
     bool finished_ = false;
     bool review_ = false;
@@ -136,8 +159,11 @@ int XpForLevel(int level);
 LevelInfo GetLevelInfo(int totalXp);
 int RequiredLevelForDifficulty(int difficulty);
 bool IsDifficultyUnlocked(int difficulty, int level);
+int DifficultyCap(int level); // highest difficulty adaptive training may reach at this level
 const char* RankName(int level);
+const char* EvolutionName(int level);
 const char* OperationName(Operation operation);
+const char* OperationSymbol(Operation operation);
 const char* OperationKey(Operation operation);
 const char* ModeName(TrainingMode mode);
 const char* ModeKey(TrainingMode mode);

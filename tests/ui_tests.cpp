@@ -1,0 +1,456 @@
+#include "App.h"
+
+#include <SDL3/SDL.h>
+#include <imgui.h>
+#include <imgui_impl_sdl3.h>
+#include <imgui_impl_sdlrenderer3.h>
+#include <imgui_internal.h>
+
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <iostream>
+#include <string>
+#include <thread>
+
+
+namespace {
+
+int failures = 0;
+
+void Check(bool condition, const std::string& message) {
+    if (!condition) {
+        ++failures;
+        std::cerr << "[UI failed] " << message << '\n';
+    }
+}
+
+int DigitCount(int value) {
+    int digits = 1;
+    while (value >= 10) {
+        value /= 10;
+        ++digits;
+    }
+    return digits;
+}
+
+// A wrong answer with the same number of digits as the right one.
+int WrongTwin(int answer) {
+    const int up = answer + 1;
+    if (DigitCount(up) == DigitCount(answer)) return up;
+    return answer > 0 ? answer - 1 : 1;
+}
+
+bool HasWindow(const char* prefix) {
+    for (ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+        if (std::string(window->Name).rfind(prefix, 0) == 0) return true;
+    }
+    return false;
+}
+
+struct Harness {
+    SDL_Window* window = nullptr;
+    SDL_Renderer* renderer = nullptr;
+    smm::App app;
+    float scale = 1.0f;
+    std::filesystem::path shots;
+    std::string pendingShot;
+
+    void Frame() {
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) {
+            if (!app.HandleEvent(event)) ImGui_ImplSDL3_ProcessEvent(&event);
+        }
+        ImGui_ImplSDLRenderer3_NewFrame();
+        ImGui_ImplSDL3_NewFrame();
+        ImGui::NewFrame();
+        app.Render();
+        ImGui::Render();
+        SDL_SetRenderDrawColor(renderer, 248, 246, 241, 255);
+        SDL_RenderClear(renderer);
+        ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
+        if (!pendingShot.empty()) {
+            // Read the frame before it is presented: after presenting, the
+            // back buffer may hold an older frame.
+            SDL_Surface* surface = SDL_RenderReadPixels(renderer, nullptr);
+            if (surface) {
+                if (!SDL_SaveBMP(surface, (shots / (pendingShot + ".bmp")).string().c_str())) {
+                    Check(false, "screenshot could not be saved: " + pendingShot);
+                }
+                SDL_DestroySurface(surface);
+            } else {
+                Check(false, "screenshot failed: " + pendingShot);
+            }
+            pendingShot.clear();
+        }
+        SDL_RenderPresent(renderer);
+    }
+
+    void Frames(int count) {
+        for (int index = 0; index < count; ++index) Frame();
+    }
+
+    // Keeps rendering while time passes so effects animate as they do for a user.
+    void Wait(double seconds) {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+        while (std::chrono::steady_clock::now() < end) {
+            Frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(6));
+        }
+    }
+
+    // One character per frame through the platform text input path.
+    void Type(const std::string& text) {
+        std::size_t index = 0;
+        while (index < text.size()) {
+            const unsigned char lead = static_cast<unsigned char>(text[index]);
+            std::size_t length = 1;
+            if ((lead & 0xF8) == 0xF0) length = 4;
+            else if ((lead & 0xF0) == 0xE0) length = 3;
+            else if ((lead & 0xE0) == 0xC0) length = 2;
+            length = std::min(length, text.size() - index);
+            static char storage[8];
+            std::memcpy(storage, text.data() + index, length);
+            storage[length] = '\0';
+            SDL_Event event{};
+            event.type = SDL_EVENT_TEXT_INPUT;
+            event.text.windowID = SDL_GetWindowID(window);
+            event.text.text = storage;
+            ImGui_ImplSDL3_ProcessEvent(&event);
+            Frame();
+            index += length;
+        }
+    }
+
+    void Press(SDL_Keycode key) {
+        SDL_Keymod modifiers = SDL_KMOD_NONE;
+        SDL_Event down{};
+        down.type = SDL_EVENT_KEY_DOWN;
+        down.key.windowID = SDL_GetWindowID(window);
+        down.key.key = key;
+        down.key.scancode = SDL_GetScancodeFromKey(key, &modifiers);
+        down.key.mod = modifiers;
+        down.key.down = true;
+        const bool consumed = app.HandleEvent(down);
+        if (!consumed) ImGui_ImplSDL3_ProcessEvent(&down);
+        Frame();
+        SDL_Event up = down;
+        up.type = SDL_EVENT_KEY_UP;
+        up.key.down = false;
+        if (!app.HandleEvent(up)) ImGui_ImplSDL3_ProcessEvent(&up);
+        Frame();
+    }
+
+    void Click(ImVec2 position) {
+        // The backend may re-read the OS cursor every frame, so move the real
+        // cursor as well as injecting the events.
+        SDL_WarpMouseInWindow(window, position.x, position.y);
+        SDL_Event motion{};
+        motion.type = SDL_EVENT_MOUSE_MOTION;
+        motion.motion.windowID = SDL_GetWindowID(window);
+        motion.motion.x = position.x;
+        motion.motion.y = position.y;
+        ImGui_ImplSDL3_ProcessEvent(&motion);
+        Frame();
+        SDL_Event down{};
+        down.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+        down.button.windowID = SDL_GetWindowID(window);
+        down.button.button = SDL_BUTTON_LEFT;
+        down.button.down = true;
+        down.button.clicks = 1;
+        down.button.x = position.x;
+        down.button.y = position.y;
+        ImGui_ImplSDL3_ProcessEvent(&down);
+        Frame();
+        SDL_Event up = down;
+        up.type = SDL_EVENT_MOUSE_BUTTON_UP;
+        up.button.down = false;
+        ImGui_ImplSDL3_ProcessEvent(&up);
+        Frame();
+    }
+
+    void Shot(const std::string& name) {
+        pendingShot = name;
+        Frame();
+    }
+
+    bool AnswerActive() const {
+        return app.TestAnswerId() != 0 && ImGui::GetActiveID() == app.TestAnswerId();
+    }
+};
+
+void RunChecks(Harness& h) {
+    smm::App& app = h.app;
+    h.Frames(4);
+    Check(h.AnswerActive(), "the answer field must be active as soon as the window opens");
+    Check(ImGui::GetIO().WantTextInput, "text input must be requested");
+    Check(SDL_TextInputActive(h.window), "the platform text input must be started");
+
+    int width = 0;
+    int height = 0;
+    SDL_GetWindowSize(h.window, &width, &height);
+    Check(std::fabs(app.TestHeroCenter().x - width * 0.5f) < 1.5f, "the question must be centred");
+    Check(app.TestSlotMin().x >= 0.0f && app.TestSlotMax().x <= width,
+        "the answer field must fit horizontally");
+    Check(app.TestSlotMin().y >= 64.0f * h.scale && app.TestSlotMax().y <= height - 76.0f * h.scale,
+        "the answer field must sit between header and footer");
+    Check(app.TestHeroSize() >= 34.0f * h.scale, "the question must stay readable");
+    ImGuiWindow* root = ImGui::FindWindowByName("SimpleMathRoot");
+    Check(root != nullptr, "the main window must exist");
+    if (root) {
+        Check(root->ScrollMax.y <= 0.0f && root->ScrollMax.x <= 0.0f, "the first screen must not scroll");
+    }
+    h.Shot("01-start");
+
+    // Wrong answer of the right length: judged at once, shown shaking, then cleared.
+    const smm::Question first = app.TestQuestion();
+    const std::string firstExpression = first.Expression();
+    const std::string wrong = std::to_string(WrongTwin(first.answer));
+    h.Type(wrong);
+    Check(app.TestWrongHeld(), "a wrong answer of the right length must be judged at once");
+    Check(app.TestAnswerBuffer() == wrong, "the wrong answer must stay visible while it shakes");
+    Check(app.TestQuestion().Expression() == firstExpression, "a wrong answer must keep the question");
+    Check(app.TestAnswered() == 1 && app.TestPending() == 0, "the wrong attempt must be saved at once");
+    Check(app.TestXp() == 0, "a wrong answer must not change experience");
+    h.Shot("02-wrong");
+    h.Wait(0.5);
+    Check(!app.TestWrongHeld() && app.TestAnswerBuffer().empty(), "the wrong answer must clear itself");
+    Check(app.TestQuestion().Expression() == firstExpression, "the question must still be the same");
+    Check(h.AnswerActive(), "the field must be ready for the retry");
+
+    // Correct answer: the next question is ready immediately.
+    h.Type(std::to_string(first.answer));
+    Check(app.TestXp() > 0, "a correct answer must raise experience");
+    Check(!app.TestWrongHeld() && app.TestAnswerBuffer().empty(),
+        "the field must be empty for the next question");
+    Check(app.TestFeedbackVisible(), "a correct answer must show feedback");
+    Check(app.TestCorrect() == 1, "the correct retry must be counted");
+    Check(h.AnswerActive(), "the field must stay active after an answer");
+    h.Wait(0.12);
+    h.Shot("03-correct");
+    // Random questions can repeat; keep answering until a different one shows up.
+    bool advanced = false;
+    for (int index = 0; index < 5 && !advanced; ++index) {
+        const std::string expression = app.TestQuestion().Expression();
+        advanced = expression != firstExpression || app.TestQuestion().answer != first.answer;
+        if (!advanced) {
+            h.Wait(0.25);
+            h.Type(std::to_string(app.TestQuestion().answer));
+        }
+    }
+    Check(advanced, "correct answers must lead to new questions");
+
+    // A digit typed right after the answer belongs to the previous question.
+    h.Wait(0.3);
+    const int answeredBefore = app.TestAnswered();
+    h.Type(std::to_string(app.TestQuestion().answer) + "7");
+    Check(app.TestAnswered() == answeredBefore + 1, "only the answer itself may be submitted");
+    Check(app.TestAnswerBuffer().empty(), "the stray digit must be dropped");
+
+    // Streak milestone.
+    for (int index = 0; index < 8 && app.TestStreak() < 5; ++index) {
+        h.Wait(0.25);
+        h.Type(std::to_string(app.TestQuestion().answer));
+    }
+    Check(app.TestStreak() == 5, "five correct answers in a row must count as a streak of five");
+    Check(app.TestPraiseVisible(), "a streak milestone must be praised");
+    h.Wait(0.15);
+    h.Shot("04-streak");
+
+    // Level up.
+    for (int index = 0; index < 12 && !app.TestBannerVisible(); ++index) {
+        h.Wait(0.25);
+        h.Type(std::to_string(app.TestQuestion().answer));
+    }
+    Check(app.TestBannerVisible(), "reaching the next level must be announced");
+    Check(app.TestLevel() == 2, "the level must have risen");
+    h.Wait(0.5);
+    h.Shot("05-level-up");
+    h.Wait(0.6);
+    h.Shot("06-unlock");
+
+    // Enter mode: nothing is judged before Enter, and Enter keeps the field active.
+    app.TestSetAutoJudge(false);
+    h.Wait(0.3);
+    const int answered = app.TestAnswered();
+    h.Type(std::to_string(app.TestQuestion().answer));
+    Check(app.TestAnswered() == answered, "Enter mode must wait for Enter");
+    h.Press(SDLK_RETURN);
+    Check(app.TestAnswered() == answered + 1, "Enter must submit the answer");
+    Check(h.AnswerActive(), "Enter must not take focus away from the field");
+    const std::string kept = app.TestQuestion().Expression();
+    h.Wait(0.3);
+    h.Type(std::to_string(WrongTwin(app.TestQuestion().answer)));
+    Check(!app.TestWrongHeld() && app.TestAnswered() == answered + 1,
+        "Enter mode must not judge before Enter");
+    h.Press(SDLK_RETURN);
+    Check(app.TestWrongHeld(), "Enter must judge the wrong answer");
+    h.Wait(0.5);
+    Check(!app.TestWrongHeld() && app.TestQuestion().Expression() == kept,
+        "the wrong answer must be cleared and the question kept");
+    app.TestSetAutoJudge(true);
+
+    // Settings: opens from the header, closes on an outside click, focus returns.
+    h.Click(app.TestNavCenter(3));
+    h.Frames(2);
+    Check(app.TestPopupOpen(), "the settings button must open the settings");
+    h.Shot("07-settings");
+    h.Click(ImVec2(575.0f * h.scale, 300.0f * h.scale));
+    h.Frames(2);
+    Check(app.TestPopupOpen(), "a click inside the settings must keep them open");
+    h.Press(SDLK_ESCAPE);
+    h.Frames(2);
+    Check(!app.TestPopupOpen(), "Escape must close the settings");
+    Check(h.AnswerActive(), "closing the settings must return focus to the answer field");
+    h.Click(app.TestNavCenter(3));
+    h.Frames(2);
+    Check(app.TestPopupOpen(), "the settings button must open the settings again");
+    h.Click(ImVec2(40.0f * h.scale, 200.0f * h.scale));
+    h.Frames(2);
+    Check(!app.TestPopupOpen(), "clicking outside must close the settings");
+    Check(h.AnswerActive(), "closing the settings must return focus to the answer field");
+
+    // Statistics and history.
+    h.Click(app.TestNavCenter(1));
+    h.Frames(3);
+    Check(HasWindow("SimpleMathRoot/MainContent"), "the statistics page must be reachable");
+    h.Shot("08-statistics");
+    h.Click(app.TestNavCenter(2));
+    h.Frames(3);
+    Check(app.TestHistoryCount() == app.TestAnswered(), "history must list every submitted answer");
+    h.Shot("09-history");
+    h.Click(app.TestNavCenter(0));
+    h.Frames(3);
+    Check(h.AnswerActive(), "returning to practice must focus the answer field");
+
+    // Dark theme with both kinds of feedback.
+    app.TestSetDark(true);
+    h.Frames(3);
+    h.Shot("10-dark");
+    h.Wait(0.3);
+    h.Type(std::to_string(WrongTwin(app.TestQuestion().answer)));
+    h.Shot("11-dark-wrong");
+    h.Wait(0.5);
+    h.Type(std::to_string(app.TestQuestion().answer));
+    h.Shot("12-dark-correct");
+    app.TestSetDark(false);
+
+    // Smallest supported window.
+    h.Wait(0.4);
+    SDL_SetWindowSize(h.window, static_cast<int>(720 * h.scale), static_cast<int>(560 * h.scale));
+    h.Wait(0.3);
+    SDL_GetWindowSize(h.window, &width, &height);
+    Check(std::fabs(app.TestHeroCenter().x - width * 0.5f) < 1.5f, "small window: the question must be centred");
+    Check(app.TestSlotMax().x <= width && app.TestSlotMax().y <= height - 76.0f * h.scale,
+        "small window: the answer field must stay visible");
+    root = ImGui::FindWindowByName("SimpleMathRoot");
+    if (root) {
+        Check(root->ScrollMax.y <= 0.0f && root->ScrollMax.x <= 0.0f, "small window: no scrolling");
+    }
+    Check(h.AnswerActive(), "small window: the field must stay active");
+    h.Shot("13-small");
+}
+
+} // namespace
+
+int main() {
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        std::cerr << SDL_GetError() << '\n';
+        return 1;
+    }
+
+    // Everything the test writes stays next to the executable, inside the build tree.
+    const char* basePath = SDL_GetBasePath();
+    const std::filesystem::path root = basePath ? std::filesystem::path(basePath)
+        : std::filesystem::current_path();
+    const auto directory = root / "ui-test";
+    std::filesystem::create_directories(directory);
+    const auto path = directory / "simple_math_ui_tests.db";
+    const auto wal = std::filesystem::path(path.string() + "-wal");
+    const auto shm = std::filesystem::path(path.string() + "-shm");
+    std::filesystem::remove(path);
+    std::filesystem::remove(wal);
+    std::filesystem::remove(shm);
+    const auto shots = root / "ui-shots";
+    std::filesystem::create_directories(shots);
+
+    SDL_Window* window = SDL_CreateWindow("SimpleMath UI tests", 920, 640,
+        SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
+    SDL_Renderer* renderer = window ? SDL_CreateRenderer(window, nullptr) : nullptr;
+    if (!renderer) {
+        std::cerr << (window ? SDL_GetError() : "window creation failed") << '\n';
+        SDL_Quit();
+        return 1;
+    }
+    const float scale = smm::WindowDisplayScale(window);
+    smm::FitWindowToDisplay(window, 920, 640, 720, 560);
+    SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+    SDL_SetRenderVSync(renderer, 0);
+    SDL_ShowWindow(window);
+
+    int result = 0;
+    int savedXp = 0;
+    {
+        ImGui::CreateContext();
+        ImGui::GetIO().IniFilename = nullptr;
+        ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
+        ImGui_ImplSDLRenderer3_Init(renderer);
+        Harness h;
+        h.window = window;
+        h.renderer = renderer;
+        h.scale = scale;
+        h.shots = shots;
+        if (!h.app.Initialize(window, path.string(), scale)) {
+            std::cerr << "application initialization failed\n";
+            result = 1;
+        } else {
+            RunChecks(h);
+            savedXp = h.app.TestXp();
+        }
+        h.app.Shutdown();
+        ImGui_ImplSDLRenderer3_Shutdown();
+        ImGui_ImplSDL3_Shutdown();
+        ImGui::DestroyContext();
+    }
+    {
+        // Restart on the same data: experience and settings must be intact.
+        ImGui::CreateContext();
+        ImGui::GetIO().IniFilename = nullptr;
+        ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
+        ImGui_ImplSDLRenderer3_Init(renderer);
+        Harness h;
+        h.window = window;
+        h.renderer = renderer;
+        h.scale = scale;
+        h.shots = shots;
+        if (!h.app.Initialize(window, path.string(), scale)) {
+            std::cerr << "restart failed\n";
+            result = 1;
+        } else {
+            h.Frames(4);
+            Check(savedXp > 0 && h.app.TestXp() == savedXp, "experience must survive a restart");
+            Check(h.AnswerActive(), "the field must be active after a restart");
+            Check(h.app.TestAnswerBuffer().empty(), "the field must start empty");
+        }
+        h.app.Shutdown();
+        ImGui_ImplSDLRenderer3_Shutdown();
+        ImGui_ImplSDL3_Shutdown();
+        ImGui::DestroyContext();
+    }
+
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    std::filesystem::remove(path);
+    std::filesystem::remove(wal);
+    std::filesystem::remove(shm);
+
+    if (failures != 0) {
+        std::cerr << failures << " UI checks failed\n";
+        return 1;
+    }
+    std::cout << "UI checks passed: open and type, automatic next question, retry, effects, "
+        "pages, small window and restart.\n";
+    return result;
+}

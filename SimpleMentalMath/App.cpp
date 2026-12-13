@@ -1,1015 +1,1213 @@
 #include "App.h"
 
 #include <SDL3/SDL.h>
+#include <imgui_internal.h>
 
 #include <algorithm>
-#include <array>
 #include <cfloat>
+#include <climits>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <string>
 
 namespace smm {
 namespace {
 
-ImVec4 Rgb(int red, int green, int blue, int alpha = 255) {
-    return ImVec4(red / 255.0f, green / 255.0f, blue / 255.0f, alpha / 255.0f);
+constexpr const char* kRootWindow = "SimpleMathRoot";
+constexpr const char* kSettingsPopup = "PracticeSettings";
+constexpr float kHeaderHeight = 64.0f;
+constexpr float kFooterHeight = 76.0f;
+constexpr float kHeroSize = 72.0f;
+constexpr float kHeroMinSize = 34.0f;
+constexpr float kWrongHoldSeconds = 0.38f;
+constexpr double kGuardSeconds = 0.15;
+constexpr double kMaxFrameDelta = 0.1;
+
+double SteadySeconds() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-float Accuracy(int correct, int answered) {
-    return answered > 0 ? 100.0f * static_cast<float>(correct) / answered : 0.0f;
+int DigitCount(int value) {
+    int digits = 1;
+    value = std::abs(value);
+    while (value >= 10) {
+        value /= 10;
+        ++digits;
+    }
+    return digits;
 }
 
-std::string FormatDuration(double seconds) {
-    const int total = std::max(0, static_cast<int>(seconds));
-    char buffer[32];
-    std::snprintf(buffer, sizeof(buffer), "%02d:%02d", total / 60, total % 60);
-    return buffer;
+const char* StreakWord(int streak) {
+    if (streak >= 100) return u8"登峰造极";
+    if (streak >= 75) return u8"炉火纯青";
+    if (streak >= 50) return u8"势不可挡";
+    if (streak >= 30) return u8"一气呵成";
+    if (streak >= 20) return u8"行云流水";
+    if (streak >= 15) return u8"连贯";
+    if (streak >= 10) return u8"流畅";
+    return u8"顺手";
 }
 
-bool AccentButton(const char* label, const ImVec2& size = ImVec2(0, 0), bool teal = false) {
-    ImGui::PushStyleColor(ImGuiCol_Button, teal ? Rgb(27, 157, 143) : Rgb(112, 86, 220));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-        teal ? Rgb(37, 181, 163) : Rgb(132, 105, 237));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive,
-        teal ? Rgb(23, 133, 121) : Rgb(93, 69, 190));
-    const bool pressed = ImGui::Button(label, size);
-    ImGui::PopStyleColor(3);
-    return pressed;
+bool IsStreakMilestone(int streak) {
+    static const int marks[] = { 5, 10, 15, 20, 30, 50, 75, 100 };
+    for (int mark : marks) {
+        if (streak == mark) return true;
+    }
+    return streak > 100 && streak % 50 == 0;
 }
 
-void MetricCard(const char* id, const char* label, const std::string& value,
-    ImFont* font, float width) {
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, Rgb(24, 31, 52));
-    ImGui::BeginChild(id, ImVec2(width, 94), ImGuiChildFlags_Borders);
-    ImGui::TextDisabled("%s", label);
-    ImGui::Dummy(ImVec2(1, 3));
-    ImGui::PushFont(font);
-    ImGui::TextUnformatted(value.c_str());
-    ImGui::PopFont();
-    ImGui::EndChild();
-    ImGui::PopStyleColor();
-}
-
-void CenterText(const char* text, ImFont* font = nullptr) {
-    if (font) ImGui::PushFont(font);
-    const float width = ImGui::CalcTextSize(text).x;
-    const float available = ImGui::GetContentRegionAvail().x;
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (available - width) * 0.5f));
-    ImGui::TextUnformatted(text);
-    if (font) ImGui::PopFont();
-}
-
-struct AchievementDefinition {
-    const char* id;
-    const char* name;
-    const char* description;
-};
-
-const std::array<AchievementDefinition, 8>& AchievementDefinitions() {
-    static const std::array<AchievementDefinition, 8> definitions = { {
-        { "first_session", u8"启程", u8"完成第一次训练" },
-        { "streak_10", u8"势不可挡", u8"单次训练达成 10 连击" },
-        { "hundred", u8"百题历练", u8"累计回答 100 道题" },
-        { "accurate", u8"精准心智", u8"至少 20 题且正确率达到 90%" },
-        { "level_5", u8"渐入佳境", u8"心算等级达到 Lv.5" },
-        { "daily_3", u8"习惯养成", u8"连续 3 天进行训练" },
-        { "thousand", u8"千题突破", u8"累计回答 1000 道题" },
-        { "review_master", u8"查漏补缺", u8"满分完成一次错题复练" }
-    } };
-    return definitions;
-}
-
-void SetupTheme() {
-    ImGui::StyleColorsDark();
-    ImGuiStyle& style = ImGui::GetStyle();
-    style.WindowPadding = ImVec2(18, 18);
-    style.FramePadding = ImVec2(12, 9);
-    style.ItemSpacing = ImVec2(10, 10);
-    style.WindowRounding = 0.0f;
-    style.ChildRounding = 12.0f;
-    style.FrameRounding = 8.0f;
-    style.PopupRounding = 8.0f;
-    style.GrabRounding = 6.0f;
-    style.ScrollbarRounding = 8.0f;
-    style.WindowBorderSize = 0.0f;
-    style.ChildBorderSize = 1.0f;
-    style.Colors[ImGuiCol_WindowBg] = Rgb(12, 17, 30);
-    style.Colors[ImGuiCol_ChildBg] = Rgb(19, 26, 44);
-    style.Colors[ImGuiCol_Border] = Rgb(45, 55, 79);
-    style.Colors[ImGuiCol_Text] = Rgb(233, 237, 247);
-    style.Colors[ImGuiCol_TextDisabled] = Rgb(145, 155, 178);
-    style.Colors[ImGuiCol_Button] = Rgb(42, 52, 76);
-    style.Colors[ImGuiCol_ButtonHovered] = Rgb(58, 70, 99);
-    style.Colors[ImGuiCol_ButtonActive] = Rgb(69, 82, 115);
-    style.Colors[ImGuiCol_FrameBg] = Rgb(30, 39, 61);
-    style.Colors[ImGuiCol_FrameBgHovered] = Rgb(40, 51, 77);
-    style.Colors[ImGuiCol_FrameBgActive] = Rgb(48, 60, 88);
-    style.Colors[ImGuiCol_Header] = Rgb(66, 58, 110);
-    style.Colors[ImGuiCol_HeaderHovered] = Rgb(87, 73, 143);
-    style.Colors[ImGuiCol_HeaderActive] = Rgb(105, 85, 174);
-    style.Colors[ImGuiCol_SliderGrab] = Rgb(143, 116, 245);
-    style.Colors[ImGuiCol_SliderGrabActive] = Rgb(165, 143, 250);
-    style.Colors[ImGuiCol_PlotHistogram] = Rgb(116, 91, 225);
-    style.Colors[ImGuiCol_PlotHistogramHovered] = Rgb(151, 127, 245);
-    style.Colors[ImGuiCol_TableHeaderBg] = Rgb(31, 40, 62);
-    style.Colors[ImGuiCol_TableRowBgAlt] = Rgb(22, 29, 48, 130);
+// "YYYY-MM-DD HH:MM:SS" -> "MM-DD HH:MM"
+std::string ShortTime(const std::string& value) {
+    return value.size() >= 16 ? value.substr(5, 11) : value;
 }
 
 } // namespace
+
+float WindowDisplayScale(SDL_Window* window) {
+    const float scale = window ? SDL_GetWindowDisplayScale(window) : 1.0f;
+    return scale > 0.0f ? std::clamp(scale, 1.0f, 3.0f) : 1.0f;
+}
+
+void FitWindowToDisplay(SDL_Window* window, int desiredWidth, int desiredHeight,
+    int minimumWidth, int minimumHeight) {
+    if (!window) return;
+    const float scale = WindowDisplayScale(window);
+    int usableWidth = 0;
+    int usableHeight = 0;
+    const SDL_DisplayID display = SDL_GetDisplayForWindow(window);
+    SDL_Rect usable{};
+    if (display != 0 && SDL_GetDisplayUsableBounds(display, &usable)) {
+        usableWidth = usable.w;
+        usableHeight = usable.h;
+    }
+    int width = static_cast<int>(desiredWidth * scale);
+    int height = static_cast<int>(desiredHeight * scale);
+    int floorWidth = static_cast<int>(minimumWidth * scale);
+    int floorHeight = static_cast<int>(minimumHeight * scale);
+    if (usableWidth > 0) {
+        width = std::min(width, static_cast<int>(usableWidth * 0.92f));
+        floorWidth = std::min(floorWidth, usableWidth);
+    }
+    if (usableHeight > 0) {
+        height = std::min(height, static_cast<int>(usableHeight * 0.92f));
+        floorHeight = std::min(floorHeight, usableHeight);
+    }
+    SDL_SetWindowMinimumSize(window, floorWidth, floorHeight);
+    SDL_SetWindowSize(window, std::max(width, 320), std::max(height, 240));
+}
 
 App::~App() {
     Shutdown();
 }
 
-bool App::Initialize(SDL_Window* window, SDL_Renderer* renderer,
-    const std::string& databasePath, float displayScale) {
+bool App::Initialize(SDL_Window* window, const std::string& databasePath, float displayScale) {
     window_ = window;
-    renderer_ = renderer;
-    databasePath_ = databasePath;
-    if (!database_.Open(databasePath_)) {
+    if (!database_.Open(databasePath)) return false;
+
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
+    uiScale_ = std::max(1.0f, displayScale);
+    dark_ = database_.GetSetting("dark", 0) != 0;
+    palette_ = dark_ ? MakeDarkPalette() : MakeLightPalette();
+    ApplyTheme(palette_, uiScale_);
+    fonts_.Load(uiScale_);
+
+    profile_ = database_.LoadProfile();
+    statistics_ = database_.LoadStatistics();
+    todayBase_ = statistics_.todayAnswered;
+    streakBase_ = statistics_.dailyStreak;
+    answeredTodayAtStart_ = statistics_.todayAnswered > 0;
+    configuration_.mode = database_.GetSetting("adaptive", 1) == 0
+        ? TrainingMode::Fixed : TrainingMode::Continuous;
+    configuration_.operation = static_cast<Operation>(
+        std::clamp(database_.GetSetting("operation", 0), 0, 7));
+    configuration_.difficulty = std::clamp(database_.GetSetting("difficulty", 1), 1, 5);
+    autoJudge_ = database_.GetSetting("auto_judge", 1) != 0;
+
+    session_.Start(configuration_);
+    session_.SetDifficultyCap(DifficultyCap(GetLevelInfo(profile_.totalXp).level));
+    attemptEventId_ = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    if (!database_.BeginSession(configuration_)) {
+        database_.Close();
         return false;
     }
 
-    ImGuiIO& io = ImGui::GetIO();
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    io.IniFilename = nullptr;
-    SetupTheme();
-    ImGui::GetStyle().ScaleAllSizes(std::max(1.0f, displayScale));
-    LoadFonts(std::max(1.0f, displayScale));
-
-    profile_ = database_.LoadProfile();
-    dailyGoal_ = std::max(10, std::min(200, database_.GetSetting("daily_goal", 30)));
-    configuration_.operation = static_cast<Operation>(
-        std::max(0, std::min(4, database_.GetSetting("operation", 0))));
-    configuration_.difficulty = std::max(1,
-        std::min(5, database_.GetSetting("difficulty", 1)));
-    configuration_.questionCount = database_.GetSetting("question_count", 20);
-    if (configuration_.questionCount != 10 && configuration_.questionCount != 20
-        && configuration_.questionCount != 30 && configuration_.questionCount != 50) {
-        configuration_.questionCount = 20;
-    }
-    RefreshData();
+    now_ = SteadySeconds();
+    lastFrame_ = now_;
+    sessionStartedAt_ = now_;
+    questionShownAt_ = now_;
+    lastInputAt_ = now_;
+    xpFractionShown_ = GetLevelInfo(profile_.totalXp).Fraction();
     initialized_ = true;
     return true;
 }
 
-void App::LoadFonts(float scale) {
-    ImGuiIO& io = ImGui::GetIO();
-    static ImVector<ImWchar> commonRanges;
-    static ImVector<ImWchar> mathRanges;
-    ImFontGlyphRangesBuilder commonBuilder;
-    commonBuilder.AddRanges(io.Fonts->GetGlyphRangesDefault());
-    commonBuilder.AddRanges(io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
-    commonBuilder.AddText(u8"×÷←●○★☆");
-    commonBuilder.BuildRanges(&commonRanges);
-    ImFontGlyphRangesBuilder mathBuilder;
-    mathBuilder.AddRanges(io.Fonts->GetGlyphRangesDefault());
-    mathBuilder.AddText(u8"×÷= ?");
-    mathBuilder.BuildRanges(&mathRanges);
-
-    const std::array<const char*, 7> paths = { {
-        "C:/Windows/Fonts/msyh.ttc",
-        "C:/Windows/Fonts/simhei.ttf",
-        "/System/Library/Fonts/PingFang.ttc",
-        "/Library/Fonts/Arial Unicode.ttf",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"
-    } };
-    std::string selectedPath;
-    for (const char* path : paths) {
-        regularFont_ = io.Fonts->AddFontFromFileTTF(path, 18.0f * scale,
-            nullptr, commonRanges.Data);
-        if (regularFont_) {
-            selectedPath = path;
-            break;
-        }
-    }
-    if (regularFont_) {
-        headingFont_ = io.Fonts->AddFontFromFileTTF(selectedPath.c_str(), 28.0f * scale,
-            nullptr, commonRanges.Data);
-        mathFont_ = io.Fonts->AddFontFromFileTTF(selectedPath.c_str(), 54.0f * scale,
-            nullptr, mathRanges.Data);
-    } else {
-        ImFontConfig regularConfig;
-        regularConfig.SizePixels = 18.0f * scale;
-        regularFont_ = io.Fonts->AddFontDefault(&regularConfig);
-        ImFontConfig headingConfig;
-        headingConfig.SizePixels = 28.0f * scale;
-        headingFont_ = io.Fonts->AddFontDefault(&headingConfig);
-        ImFontConfig mathConfig;
-        mathConfig.SizePixels = 54.0f * scale;
-        mathFont_ = io.Fonts->AddFontDefault(&mathConfig);
-    }
-    io.FontDefault = regularFont_;
-}
-
 void App::Shutdown() {
     if (!initialized_) return;
-    if (sessionActive_) FinishSession();
-    database_.SetSetting("daily_goal", dailyGoal_);
+    RetryPendingAttempts();
+    SaveActiveSession();
     database_.SetSetting("operation", static_cast<int>(configuration_.operation));
-    database_.SetSetting("difficulty", configuration_.difficulty);
-    database_.SetSetting("question_count", configuration_.questionCount);
+    database_.SetSetting("difficulty", session_.currentDifficulty());
+    database_.SetSetting("adaptive", configuration_.mode == TrainingMode::Continuous ? 1 : 0);
+    database_.SetSetting("auto_judge", autoJudge_ ? 1 : 0);
+    database_.SetSetting("dark", dark_ ? 1 : 0);
     database_.Close();
     initialized_ = false;
 }
 
-void App::RefreshData() {
-    profile_ = database_.LoadProfile();
-    statistics_ = database_.LoadStatistics();
-    reviewQuestions_ = database_.LoadReviewQuestions();
-    achievements_ = database_.LoadAchievements();
+bool App::LoadWindowSize(int& width, int& height) {
+    if (!database_.IsOpen()) return false;
+    width = database_.GetSetting("window_width", 0);
+    height = database_.GetSetting("window_height", 0);
+    return width > 0 && height > 0;
 }
 
-void App::ShowToast(const std::string& message, double seconds) {
-    toast_ = message;
-    toastUntil_ = Clock::now() + std::chrono::milliseconds(static_cast<int>(seconds * 1000));
+void App::SaveWindowSize(int width, int height) {
+    if (!database_.IsOpen() || width <= 0 || height <= 0) return;
+    database_.SetSetting("window_width", width);
+    database_.SetSetting("window_height", height);
 }
 
-void App::Navigate(Page page) {
-    if (sessionActive_ && page != Page::Session) {
-        FinishSession();
-        return;
+bool App::HandleEvent(const SDL_Event& event) {
+    if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+        paused_ = true;
+        return false;
     }
-    page_ = page;
-}
-
-void App::StartSession(TrainingSettings settings) {
-    if (sessionActive_) return;
-    const int level = GetLevelInfo(profile_.totalXp).level;
-    if (!IsDifficultyUnlocked(settings.difficulty, level)) {
-        settings.difficulty = 1;
+    if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
+        paused_ = false;
+        return false;
     }
-    session_.Start(settings);
-    sessionActive_ = true;
-    summaryValid_ = false;
-    levelUp_ = false;
-    lastConfiguration_ = settings;
-    std::memset(answerBuffer_, 0, sizeof(answerBuffer_));
-    focusAnswer_ = true;
-    awaitingNext_ = false;
-    paused_ = false;
-    sessionStartedAt_ = Clock::now();
-    questionStartedAt_ = sessionStartedAt_;
-    page_ = Page::Session;
-}
-
-void App::StartReview() {
-    if (reviewQuestions_.empty()) {
-        ShowToast(u8"错题本还是空的，先去完成一组训练吧。");
-        return;
-    }
-    TrainingSettings settings;
-    settings.mode = TrainingMode::Review;
-    settings.questionCount = static_cast<int>(reviewQuestions_.size());
-    StartSession(settings);
-    session_.StartReview(reviewQuestions_);
-    lastConfiguration_ = settings;
-}
-
-void App::SubmitCurrentAnswer() {
-    if (!sessionActive_ || awaitingNext_ || paused_ || answerBuffer_[0] == '\0') return;
-    const long value = std::strtol(answerBuffer_, nullptr, 10);
-    const auto now = Clock::now();
-    const double elapsed = std::chrono::duration<double>(now - questionStartedAt_).count();
-    feedback_ = session_.SubmitAnswer(static_cast<int>(value), elapsed);
-    awaitingNext_ = true;
-    feedbackReadyAt_ = now + std::chrono::milliseconds(700);
-}
-
-void App::AdvanceAfterFeedback() {
-    awaitingNext_ = false;
-    if (feedback_.sessionComplete || !session_.active()) {
-        FinishSession();
-        return;
-    }
-    session_.Advance();
-    std::memset(answerBuffer_, 0, sizeof(answerBuffer_));
-    questionStartedAt_ = Clock::now();
-    focusAnswer_ = true;
-}
-
-double App::SessionSeconds(TimePoint now) const {
-    if (paused_) now = pauseStartedAt_;
-    return std::max(0.0, std::chrono::duration<double>(now - sessionStartedAt_).count());
-}
-
-void App::FinishSession() {
-    if (!sessionActive_) return;
-    const double duration = SessionSeconds(Clock::now());
-    session_.Finish();
-    lastSummary_ = session_.Summary(duration);
-    oldLevel_ = GetLevelInfo(profile_.totalXp).level;
-    const int totalXp = profile_.totalXp + lastSummary_.xpEarned;
-    if (lastSummary_.answered > 0
-        && !database_.SaveSession(lastSummary_, totalXp)) {
-        ShowToast(u8"训练记录保存失败：" + database_.LastError(), 5.0);
-    }
-    sessionActive_ = false;
-    summaryValid_ = true;
-    RefreshData();
-    newLevel_ = GetLevelInfo(profile_.totalXp).level;
-    levelUp_ = newLevel_ > oldLevel_;
-    EvaluateAchievements();
-    page_ = Page::Summary;
-}
-
-void App::EvaluateAchievements() {
-    std::string unlockedNames;
-    for (const auto& definition : AchievementDefinitions()) {
-        const std::string id = definition.id;
-        bool condition = false;
-        if (id == "first_session") condition = statistics_.totalSessions >= 1;
-        if (id == "streak_10") condition = profile_.bestStreak >= 10;
-        if (id == "hundred") condition = statistics_.totalAnswered >= 100;
-        if (id == "accurate") {
-            condition = lastSummary_.answered >= 20
-                && lastSummary_.correct * 10 >= lastSummary_.answered * 9;
+    // Popup state comes from the last rendered frame: ImGui is not queried
+    // here, its popup queries read per-frame state and fault between frames.
+    if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && page_ == Page::Practice) {
+        if (popupOpen_) {
+            if (event.key.key == SDLK_ESCAPE) {
+                closePopupRequested_ = true;
+                return true;
+            }
+            return false;
         }
-        if (id == "level_5") condition = newLevel_ >= 5;
-        if (id == "daily_3") condition = statistics_.dailyStreak >= 3;
-        if (id == "thousand") condition = statistics_.totalAnswered >= 1000;
-        if (id == "review_master") {
-            condition = lastSummary_.settings.mode == TrainingMode::Review
-                && lastSummary_.answered > 0
-                && lastSummary_.correct == lastSummary_.answered;
+        if (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER) {
+            enterRequested_ = true;
+            return true;
         }
-        if (condition && database_.UnlockAchievement(id)) {
-            if (!unlockedNames.empty()) unlockedNames += u8"、";
-            unlockedNames += definition.name;
+        if (event.key.key == SDLK_ESCAPE) {
+            clearRequested_ = true;
+            return true;
         }
     }
-    if (!unlockedNames.empty()) {
-        achievements_ = database_.LoadAchievements();
-        ShowToast(u8"成就解锁：" + unlockedNames, 4.0);
+    return false;
+}
+
+int App::InputCallback(ImGuiInputTextCallbackData* data) {
+    return static_cast<App*>(data->UserData)->FilterInput(data);
+}
+
+int App::FilterInput(ImGuiInputTextCallbackData* data) {
+    if (data->EventFlag != ImGuiInputTextFlags_CallbackCharFilter) return 0;
+    ImWchar character = data->EventChar;
+    // Accept full-width digits so an active Chinese input method still works.
+    if (character >= 0xFF10 && character <= 0xFF19) {
+        character = static_cast<ImWchar>('0' + (character - 0xFF10));
     }
+    if (character < '0' || character > '9') return 1;
+    // Digits that were already on their way when an answer was accepted belong
+    // to the previous question, not to the next one.
+    if (now_ < ignoreDigitsUntil_) return 1;
+    data->EventChar = character;
+    lastInputAt_ = now_;
+    return 0;
 }
 
 void App::Render() {
     if (!initialized_) return;
+    now_ = SteadySeconds();
+    frameDelta_ = static_cast<float>(std::clamp(now_ - lastFrame_, 0.0, kMaxFrameDelta));
+    lastFrame_ = now_;
+
+    // Popup state comes from the last frame: IsPopupOpen() is not a safe way
+    // to learn it here, it reads per-frame state and faults between frames.
+    const bool popupOpen = popupOpen_;
+    if (page_ == Page::Practice && !popupOpen && !paused_) questionElapsed_ += frameDelta_;
+
+    const float target = GetLevelInfo(profile_.totalXp).Fraction();
+    xpFractionShown_ += (target - xpFractionShown_) * (1.0f - std::exp(-frameDelta_ * 9.0f));
+    if (std::fabs(target - xpFractionShown_) < 0.002f) xpFractionShown_ = target;
+
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const ImVec2 viewMax(viewport->WorkPos.x + viewport->WorkSize.x,
+        viewport->WorkPos.y + viewport->WorkSize.y);
+    ImGui::GetBackgroundDrawList()->AddRectFilledMultiColor(viewport->WorkPos, viewMax,
+        Rgba(palette_.backgroundTop), Rgba(palette_.backgroundTop),
+        Rgba(palette_.backgroundBottom), Rgba(palette_.backgroundBottom));
+
     ImGui::SetNextWindowPos(viewport->WorkPos);
     ImGui::SetNextWindowSize(viewport->WorkSize);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize
-        | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse
-        | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus;
-    ImGui::Begin("MentalMathRoot", nullptr, flags);
+        | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings
+        | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoNav;
+    const bool open = ImGui::Begin(kRootWindow, nullptr, flags);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+    if (!open) {
+        ImGui::End();
+        return;
+    }
+
+    const float s = uiScale_;
+    const float width = ImGui::GetWindowWidth();
+    const float height = ImGui::GetWindowHeight();
+    const float margin = std::max(28.0f * s, width * 0.055f);
+    Layout layout;
+    layout.width = std::min(920.0f * s, width - margin * 2.0f);
+    layout.left = (width - layout.width) * 0.5f;
+    layout.top = (kHeaderHeight + (page_ == Page::Practice ? 0.0f : 12.0f)) * s;
+    layout.bottom = page_ == Page::Practice ? height - kFooterHeight * s : height - 22.0f * s;
+
+    RenderHeader(layout);
+    if (page_ == Page::Practice) {
+        RenderPractice(layout);
+        RenderFooter(layout);
+    } else if (page_ == Page::Statistics) {
+        RenderStatistics(layout);
+    } else {
+        RenderHistory(layout);
+    }
+    RenderToast(layout);
+    ImGui::End();
+}
+
+void App::RenderHeader(const Layout& layout) {
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImVec2 origin = ImGui::GetWindowPos();
+    const float s = uiScale_;
+    const float x = origin.x + layout.left;
+    const float top = origin.y;
+    const LevelInfo level = GetLevelInfo(profile_.totalXp);
+
+    // Experience hairline: the whole window is the progress bar.
+    const float barHeight = 3.0f * s;
+    draw->AddRectFilled(ImVec2(origin.x, top), ImVec2(origin.x + ImGui::GetWindowWidth(), top + barHeight),
+        Rgba(palette_.hairline, 0.8f));
+    const float flash = static_cast<float>(now_ - levelFlashAt_);
+    const ImVec4 fill = flash >= 0.0f && flash < 0.9f
+        ? Mix(palette_.gold, palette_.accent, flash / 0.9f) : palette_.accent;
+    draw->AddRectFilled(ImVec2(origin.x, top),
+        ImVec2(origin.x + ImGui::GetWindowWidth() * xpFractionShown_, top + barHeight), Rgba(fill));
+
+    // Brand and level.
+    const float headingSize = fonts_.heading->FontSize;
+    const float bodySize = fonts_.body->FontSize;
+    const float brandTop = top + 21.0f * s;
+    draw->AddRectFilled(ImVec2(x, brandTop + 9.0f * s), ImVec2(x + 10.0f * s, brandTop + 19.0f * s),
+        Rgba(palette_.accent), 3.0f * s);
+    DrawText(draw, fonts_.heading, headingSize, ImVec2(x + 20.0f * s, brandTop), Rgba(palette_.ink), "SimpleMath");
+    const float brandRight = x + 20.0f * s + TextWidth(fonts_.heading, headingSize, "SimpleMath");
+
+    char levelText[32];
+    std::snprintf(levelText, sizeof(levelText), "Lv.%d", level.level);
+    const float levelX = brandRight + 26.0f * s;
+    const float levelTop = brandTop + fonts_.heading->Ascent - fonts_.body->Ascent;
+    DrawText(draw, fonts_.body, bodySize, ImVec2(levelX, levelTop), Rgba(palette_.accent), levelText);
+    DrawText(draw, fonts_.body, bodySize,
+        ImVec2(levelX + TextWidth(fonts_.body, bodySize, levelText) + 10.0f * s, levelTop),
+        Rgba(palette_.inkSoft), EvolutionName(level.level));
+
+    // Navigation.
+    static const char* const labels[4] = { u8"练习", u8"统计", u8"历史", u8"设置" };
+    const Page pages[3] = { Page::Practice, Page::Statistics, Page::History };
+    const float padding = 14.0f * s;
+    const float tabHeight = 34.0f * s;
+    const float spacing = 4.0f * s;
+    float widths[4];
+    float total = 0.0f;
+    for (int index = 0; index < 4; ++index) {
+        widths[index] = TextWidth(fonts_.body, bodySize, labels[index]) + padding * 2.0f;
+        total += widths[index] + (index > 0 ? spacing : 0.0f);
+    }
+    float tabX = x + layout.width - total;
+    const float tabTop = top + 15.0f * s;
+    bool justOpened = false;
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(padding, (tabHeight - bodySize) * 0.5f));
+    for (int index = 0; index < 4; ++index) {
+        const bool active = index < 3 && page_ == pages[index];
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette_.surfaceHover);
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette_.accentSoft);
+        ImGui::PushStyleColor(ImGuiCol_Text, active ? palette_.accent : palette_.inkSoft);
+        ImGui::SetCursorScreenPos(ImVec2(tabX, tabTop));
+        const bool clicked = ImGui::Button(labels[index], ImVec2(widths[index], tabHeight));
+        navCenter_[index] = ImVec2(tabX + widths[index] * 0.5f, tabTop + tabHeight * 0.5f);
+        ImGui::PopStyleColor(4);
+        if (clicked) {
+            if (index < 3) {
+                Navigate(pages[index]);
+            } else if (!popupOpen_) {
+                ImGui::OpenPopup(kSettingsPopup);
+                justOpened = true;
+            }
+        }
+        if (active) {
+            draw->AddRectFilled(ImVec2(tabX + padding, top + 56.0f * s),
+                ImVec2(tabX + widths[index] - padding, top + 58.0f * s), Rgba(palette_.accent), s);
+        }
+        tabX += widths[index] + spacing;
+    }
     ImGui::PopStyleVar();
 
-    RenderSidebar();
-    ImGui::SameLine();
-    ImGui::BeginChild("Content", ImVec2(0, 0), ImGuiChildFlags_None,
-        ImGuiWindowFlags_AlwaysVerticalScrollbar);
-
-    const char* title = u8"训练主页";
-    if (page_ == Page::Session) title = u8"专注训练";
-    if (page_ == Page::Summary) title = u8"训练结算";
-    if (page_ == Page::Statistics) title = u8"数据中心";
-    if (page_ == Page::Mistakes) title = u8"错题复习";
-    if (page_ == Page::Achievements) title = u8"成就与等级";
-    if (page_ == Page::Settings) title = u8"偏好设置";
-    ImGui::PushFont(headingFont_);
-    ImGui::TextUnformatted(title);
-    ImGui::PopFont();
-    const LevelInfo level = GetLevelInfo(profile_.totalXp);
-    char profileText[96];
-    std::snprintf(profileText, sizeof(profileText), "Lv.%d  %s  ·  %d XP",
-        level.level, RankName(level.level), profile_.totalXp);
-    const float textWidth = ImGui::CalcTextSize(profileText).x;
-    ImGui::SameLine();
-    ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(),
-        ImGui::GetWindowContentRegionMax().x - textWidth));
-    ImGui::TextColored(Rgb(174, 156, 250), "%s", profileText);
-    ImGui::TextDisabled("%s", page_ == Page::Session
-        ? u8"保持节奏，正确比速度更重要。"
-        : u8"每天一点练习，让计算成为直觉。");
-    ImGui::Dummy(ImVec2(1, 8));
-
-    switch (page_) {
-    case Page::Dashboard: RenderDashboard(); break;
-    case Page::Session: RenderSession(); break;
-    case Page::Summary: RenderSummary(); break;
-    case Page::Statistics: RenderStatistics(); break;
-    case Page::Mistakes: RenderMistakes(); break;
-    case Page::Achievements: RenderAchievements(); break;
-    case Page::Settings: RenderSettings(); break;
+    // Closing is decided here: Escape, or a click outside the popup (which
+    // includes its own button, so that button toggles). BeginPopup() is the
+    // only source of truth for whether the popup is open.
+    bool closePopup = closePopupRequested_;
+    closePopupRequested_ = false;
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const bool insidePopup = mouse.x >= popupMin_.x && mouse.x <= popupMax_.x
+        && mouse.y >= popupMin_.y && mouse.y <= popupMax_.y;
+    if (popupOpen_ && !justOpened && !insidePopup && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        closePopup = true;
     }
-    ImGui::EndChild();
-    ImGui::End();
-    RenderToast();
+    if (popupOpen_ && closePopup) ImGui::ClosePopupToLevel(0, true);
+
+    // The popup hangs from the right end of the content column.
+    if (popupOpen_) {
+        ImGui::SetNextWindowPos(ImVec2(x + layout.width, tabTop + tabHeight + 8.0f * s),
+            ImGuiCond_Always, ImVec2(1.0f, 0.0f));
+        ImGui::SetNextWindowSizeConstraints(ImVec2(340.0f * s, 0.0f), ImVec2(340.0f * s, FLT_MAX));
+    }
+    const bool popupNow = ImGui::BeginPopup(kSettingsPopup);
+    if (popupNow) {
+        RenderSettings();
+        const ImVec2 position = ImGui::GetWindowPos();
+        const ImVec2 size = ImGui::GetWindowSize();
+        popupMin_ = position;
+        popupMax_ = ImVec2(position.x + size.x, position.y + size.y);
+        ImGui::EndPopup();
+    }
+    popupOpen_ = popupNow;
 }
 
-void App::RenderSidebar() {
-    const float width = ImGui::GetContentRegionAvail().x < 980 ? 184.0f : 216.0f;
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, Rgb(15, 21, 37));
-    ImGui::BeginChild("Sidebar", ImVec2(width, 0), ImGuiChildFlags_None);
-    ImGui::PushFont(headingFont_);
-    ImGui::TextColored(Rgb(159, 135, 250), "MIND+");
-    ImGui::PopFont();
-    ImGui::TextDisabled("MENTAL MATH");
-    ImGui::Dummy(ImVec2(1, 18));
+void App::RenderSettings() {
+    const float s = uiScale_;
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const float content = ImGui::GetContentRegionAvail().x;
 
-    const auto navButton = [this](Page page, const char* label) {
-        const bool selected = page_ == page;
-        if (selected) {
-            ImGui::PushStyleColor(ImGuiCol_Button, Rgb(72, 57, 126));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Rgb(82, 65, 143));
-        }
-        if (ImGui::Button(label, ImVec2(-FLT_MIN, 42))) Navigate(page);
-        if (selected) ImGui::PopStyleColor(2);
+    const auto chip = [&](const char* label, bool selected, float width) {
+        ImGui::PushStyleColor(ImGuiCol_Button, selected ? palette_.accent : palette_.surfaceHover);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+            selected ? palette_.accent : Mix(palette_.surfaceHover, palette_.accentSoft, 0.5f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, selected ? palette_.accent : palette_.accentSoft);
+        ImGui::PushStyleColor(ImGuiCol_Text, selected ? palette_.onAccent : palette_.inkSoft);
+        const bool clicked = ImGui::Button(label, ImVec2(width, 34.0f * s));
+        ImGui::PopStyleColor(4);
+        return clicked;
     };
-    navButton(Page::Dashboard, u8"  训练主页");
-    navButton(Page::Statistics, u8"  数据中心");
-    navButton(Page::Mistakes, u8"  错题复习");
-    navButton(Page::Achievements, u8"  成就等级");
-    navButton(Page::Settings, u8"  偏好设置");
 
-    const float remaining = ImGui::GetContentRegionAvail().y;
-    ImGui::Dummy(ImVec2(1, std::max(0.0f, remaining - 132.0f)));
-    const LevelInfo info = GetLevelInfo(profile_.totalXp);
-    ImGui::TextDisabled("%s", RankName(info.level));
-    char levelText[64];
-    std::snprintf(levelText, sizeof(levelText), "Lv.%d", info.level);
-    ImGui::PushFont(headingFont_);
-    ImGui::TextUnformatted(levelText);
-    ImGui::PopFont();
-    char overlay[64];
-    std::snprintf(overlay, sizeof(overlay), "%d / %d XP", info.XpInLevel(), info.XpNeeded());
-    ImGui::ProgressBar(info.Fraction(), ImVec2(-FLT_MIN, 9), overlay);
-    ImGui::TextDisabled(u8"连续训练 %d 天", statistics_.dailyStreak);
-    ImGui::EndChild();
-    ImGui::PopStyleColor();
-}
-
-void App::RenderDashboard() {
-    char today[64];
-    char accuracy[64];
-    char streak[64];
-    char total[64];
-    std::snprintf(today, sizeof(today), "%d / %d", statistics_.todayAnswered, dailyGoal_);
-    std::snprintf(accuracy, sizeof(accuracy), "%.0f%%",
-        Accuracy(statistics_.todayCorrect, statistics_.todayAnswered));
-    std::snprintf(streak, sizeof(streak), "%d", profile_.bestStreak);
-    std::snprintf(total, sizeof(total), "%d", statistics_.totalAnswered);
-
-    const float available = ImGui::GetContentRegionAvail().x;
-    const int columns = available < 650 ? 2 : 4;
-    const float cardWidth = (available - (columns - 1) * 10.0f) / columns;
-    const std::array<const char*, 4> labels = { {
-        u8"今日答题", u8"今日正确率", u8"最高连击", u8"累计答题"
-    } };
-    const std::array<const char*, 4> values = { {
-        today, accuracy, streak, total
-    } };
-    for (int index = 0; index < 4; ++index) {
-        if (index > 0 && index % columns != 0) ImGui::SameLine();
-        MetricCard((std::string("Metric") + std::to_string(index)).c_str(),
-            labels[index], values[index], headingFont_, cardWidth);
-    }
-    ImGui::Dummy(ImVec2(1, 8));
-
-    // Reuse a simple two-column layout on wide windows and stack on narrow ones.
-    const bool twoColumns = available >= 820;
-    const float leftWidth = twoColumns ? available * 0.62f - 6.0f : available;
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, Rgb(21, 28, 48));
-    ImGui::BeginChild("TrainingSetup", ImVec2(leftWidth, 510), ImGuiChildFlags_Borders);
-    ImGui::TextUnformatted(u8"开始一组训练");
-    ImGui::TextDisabled(u8"选择模式与运算类型，Enter 提交答案");
-    ImGui::Dummy(ImVec2(1, 4));
-
-    const float modeWidth = (ImGui::GetContentRegionAvail().x - 10.0f) * 0.5f;
-    const std::array<TrainingMode, 4> modes = { {
-        TrainingMode::Practice, TrainingMode::Sprint,
-        TrainingMode::Survival, TrainingMode::Adaptive
-    } };
-    for (int index = 0; index < 4; ++index) {
-        if (index % 2 == 1) ImGui::SameLine();
-        const bool selected = configuration_.mode == modes[index];
-        if (selected) ImGui::PushStyleColor(ImGuiCol_Header, Rgb(92, 71, 172));
-        if (ImGui::Selectable(ModeName(modes[index]), selected, 0, ImVec2(modeWidth, 42))) {
-            configuration_.mode = modes[index];
-        }
-        if (selected) ImGui::PopStyleColor();
-    }
-    ImGui::Dummy(ImVec2(1, 4));
-    ImGui::TextDisabled(u8"运算类型");
-    int operation = static_cast<int>(configuration_.operation);
-    const char* operationNames[] = {
-        u8"混合运算", u8"加法", u8"减法", u8"乘法", u8"除法"
+    static const char* const operations[8] = {
+        u8"综合", u8"加法", u8"减法", u8"乘法", u8"除法", u8"平方", u8"开方", u8"百分比"
     };
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    if (ImGui::Combo("##operation", &operation, operationNames, 5)) {
-        configuration_.operation = static_cast<Operation>(operation);
-        database_.SetSetting("operation", operation);
+    ImGui::TextDisabled(u8"题型");
+    const float quarter = (content - gap * 3.0f) / 4.0f;
+    for (int index = 0; index < 8; ++index) {
+        if (index % 4 != 0) ImGui::SameLine();
+        if (chip(operations[index], static_cast<int>(configuration_.operation) == index, quarter)) {
+            SetOperation(static_cast<Operation>(index));
+        }
     }
 
-    ImGui::TextDisabled(u8"难度等级");
-    const LevelInfo level = GetLevelInfo(profile_.totalXp);
-    const float difficultyWidth = (ImGui::GetContentRegionAvail().x - 40.0f) / 5.0f;
+    ImGui::Dummy(ImVec2(0.0f, 2.0f * s));
+    ImGui::TextDisabled(u8"难度");
+    const float sixth = (content - gap * 5.0f) / 6.0f;
+    const bool adaptive = configuration_.mode == TrainingMode::Continuous;
+    if (chip(u8"智能", adaptive, sixth)) SetAdaptive(true);
     for (int difficulty = 1; difficulty <= 5; ++difficulty) {
-        if (difficulty > 1) ImGui::SameLine();
-        const bool unlocked = IsDifficultyUnlocked(difficulty, level.level);
-        const bool selected = configuration_.difficulty == difficulty;
-        char label[32];
-        if (unlocked) {
-            std::snprintf(label, sizeof(label), u8"难度 %d", difficulty);
-        } else {
-            std::snprintf(label, sizeof(label), "Lv.%d", RequiredLevelForDifficulty(difficulty));
-        }
-        ImGui::BeginDisabled(!unlocked);
-        if (selected) ImGui::PushStyleColor(ImGuiCol_Button, Rgb(103, 79, 194));
-        if (ImGui::Button(label, ImVec2(difficultyWidth, 34))) {
-            configuration_.difficulty = difficulty;
-            database_.SetSetting("difficulty", difficulty);
-        }
-        if (selected) ImGui::PopStyleColor();
-        ImGui::EndDisabled();
-    }
-
-    if (configuration_.mode == TrainingMode::Practice
-        || configuration_.mode == TrainingMode::Adaptive) {
-        ImGui::TextDisabled(u8"每组题数");
-        const char* counts[] = { "10", "20", "30", "50" };
-        int countIndex = configuration_.questionCount == 10 ? 0
-            : configuration_.questionCount == 30 ? 2
-            : configuration_.questionCount == 50 ? 3 : 1;
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        if (ImGui::Combo("##questionCount", &countIndex, counts, 4)) {
-            configuration_.questionCount = (countIndex + 1 == 4) ? 50 : (countIndex + 1) * 10;
-            database_.SetSetting("question_count", configuration_.questionCount);
-        }
-    } else if (configuration_.mode == TrainingMode::Sprint) {
-        ImGui::Text(u8"限时 60 秒 · 不限题数 · 速度与正确率并重");
-    } else {
-        ImGui::Text(u8"三次机会 · 不限题数 · 答错立即失去一条生命");
-    }
-    ImGui::Dummy(ImVec2(1, 4));
-    if (AccentButton(u8"开始训练  →", ImVec2(-FLT_MIN, 46))) {
-        StartSession(configuration_);
-    }
-    ImGui::EndChild();
-    ImGui::PopStyleColor();
-
-    if (twoColumns) ImGui::SameLine();
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, Rgb(21, 28, 48));
-    ImGui::BeginChild("DailyGoal", ImVec2(twoColumns ? 0.0f : available,
-        twoColumns ? 390.0f : 300.0f), ImGuiChildFlags_Borders);
-    ImGui::TextUnformatted(u8"今日目标");
-    ImGui::TextDisabled(u8"小步前进，稳定积累");
-    const float goalProgress = std::min(1.0f,
-        static_cast<float>(statistics_.todayAnswered) / dailyGoal_);
-    ImGui::Dummy(ImVec2(1, 8));
-    ImGui::PushFont(headingFont_);
-    ImGui::Text("%d", statistics_.todayAnswered);
-    ImGui::PopFont();
-    ImGui::SameLine();
-    ImGui::TextDisabled(u8"/ %d 题", dailyGoal_);
-    ImGui::ProgressBar(goalProgress, ImVec2(-FLT_MIN, 12));
-    ImGui::TextDisabled(u8"连续训练 %d 天 · 今日获得 %d XP",
-        statistics_.dailyStreak, statistics_.week.empty() ? 0 : statistics_.week.back().xp);
-    ImGui::Dummy(ImVec2(1, 10));
-    ImGui::Separator();
-    ImGui::TextUnformatted(u8"最近训练");
-    if (statistics_.recentSessions.empty()) {
-        ImGui::TextDisabled(u8"还没有记录，完成第一组训练吧。");
-    }
-    const std::size_t count = std::min<std::size_t>(3, statistics_.recentSessions.size());
-    for (std::size_t index = 0; index < count; ++index) {
-        const auto& record = statistics_.recentSessions[index];
-        ImGui::Text("%s", ModeName(record.mode));
         ImGui::SameLine();
-        ImGui::TextDisabled(u8"%d 题 · %.0f%% · +%d XP", record.answered,
-            Accuracy(record.correct, record.answered), record.xpEarned);
+        char label[8];
+        std::snprintf(label, sizeof(label), "%d", difficulty);
+        const bool selected = !adaptive && configuration_.difficulty == difficulty;
+        if (chip(label, selected, sixth)) SetDifficulty(difficulty);
     }
-    ImGui::EndChild();
-    ImGui::PopStyleColor();
+
+    ImGui::Dummy(ImVec2(0.0f, 2.0f * s));
+    ImGui::TextDisabled(u8"判定");
+    const float half = (content - gap) * 0.5f;
+    if (chip(u8"输满自动判断", autoJudge_, half)) SetAutoJudge(true);
+    ImGui::SameLine();
+    if (chip(u8"回车提交", !autoJudge_, half)) SetAutoJudge(false);
+
+    ImGui::Dummy(ImVec2(0.0f, 2.0f * s));
+    ImGui::TextDisabled(u8"外观");
+    if (chip(u8"浅色", !dark_, half)) SetDark(false);
+    ImGui::SameLine();
+    if (chip(u8"深色", dark_, half)) SetDark(true);
+
+    ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
+    ImGui::TextDisabled(u8"切换后从下一题生效");
 }
 
-void App::RenderSession() {
-    const auto now = Clock::now();
-    if (awaitingNext_ && !paused_ && now >= feedbackReadyAt_) {
-        AdvanceAfterFeedback();
-        if (!sessionActive_) return;
-    }
-    if (configuration_.mode == TrainingMode::Sprint) {
-        // configuration_ may differ from the active run after a review; use the session settings.
-    }
-    const TrainingMode mode = session_.settings().mode;
-    if (mode == TrainingMode::Sprint && SessionSeconds(now) >= session_.settings().sprintSeconds) {
-        FinishSession();
-        return;
-    }
+void App::RenderPractice(const Layout& layout) {
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImVec2 origin = ImGui::GetWindowPos();
+    const float s = uiScale_;
 
-    if (ImGui::Button(u8"结束训练", ImVec2(110, 34))) {
-        FinishSession();
-        return;
-    }
-    ImGui::SameLine();
-    ImGui::BeginDisabled(mode == TrainingMode::Sprint || awaitingNext_);
-    if (ImGui::Button(paused_ ? u8"继续" : u8"暂停", ImVec2(90, 34))) {
-        if (!paused_) {
-            paused_ = true;
-            pauseStartedAt_ = now;
-        } else {
-            const auto pauseDuration = now - pauseStartedAt_;
-            sessionStartedAt_ += pauseDuration;
-            questionStartedAt_ += pauseDuration;
-            if (awaitingNext_) feedbackReadyAt_ += pauseDuration;
-            paused_ = false;
+    if (wrongHeld_) {
+        if (std::string(answerBuffer_) != wrongSnapshot_) {
+            wrongHeld_ = false;
+        } else if (now_ >= wrongClearAt_) {
+            ClearAnswer();
+            wrongHeld_ = false;
         }
     }
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-    ImGui::TextDisabled("%s · %s", ModeName(mode), OperationName(session_.settings().operation));
 
-    const double elapsed = SessionSeconds(now);
-    char counter[96];
-    if (mode == TrainingMode::Sprint) {
-        const double remaining = std::max(0.0, session_.settings().sprintSeconds - elapsed);
-        std::snprintf(counter, sizeof(counter), u8"剩余 %s · 已答 %d 题",
-            FormatDuration(remaining).c_str(), session_.answered());
-        ImGui::ProgressBar(static_cast<float>(elapsed / session_.settings().sprintSeconds),
-            ImVec2(-FLT_MIN, 10), counter);
-    } else if (mode == TrainingMode::Survival) {
-        std::snprintf(counter, sizeof(counter), u8"已答 %d 题 · 用时 %s",
-            session_.answered(), FormatDuration(elapsed).c_str());
-        ImGui::ProgressBar(std::min(1.0f, session_.streak() / 10.0f),
-            ImVec2(-FLT_MIN, 10), counter);
-    } else {
-        std::snprintf(counter, sizeof(counter), u8"进度 %d / %d · 用时 %s",
-            session_.answered(), session_.settings().questionCount,
-            FormatDuration(elapsed).c_str());
-        ImGui::ProgressBar(static_cast<float>(session_.answered())
-            / session_.settings().questionCount, ImVec2(-FLT_MIN, 10), counter);
+    const Question& question = session_.currentQuestion();
+    const std::string expression = question.Expression() + " =";
+    const std::string answerText = std::to_string(question.answer);
+    const float centerX = origin.x + layout.left + layout.width * 0.5f;
+    const float centerY = origin.y + layout.top + (layout.bottom - layout.top) * 0.47f;
+
+    // The whole row is "expression = answer". Its size follows the available width.
+    const float baseSize = kHeroSize * s;
+    const HeroMetrics metrics = MeasureHero(expression, answerText, baseSize);
+    const float maxRowWidth = layout.width - 40.0f * s;
+    const float size = std::max(baseSize * std::min(1.0f, maxRowWidth / std::max(1.0f, metrics.rowWidth)),
+        kHeroMinSize * s);
+    const float ratio = size / baseSize;
+    const float expressionWidth = metrics.expressionWidth * ratio;
+    const float slotWidth = metrics.slotWidth * ratio;
+    const float gap = metrics.gap * ratio;
+    const float padX = metrics.padX * ratio;
+    const float padY = metrics.padY * ratio;
+    const float rowLeft = centerX - (expressionWidth + gap + slotWidth) * 0.5f;
+    const float baseline = centerY + size * 0.36f;
+    const float textTop = baseline - fonts_.hero->Ascent * (size / fonts_.hero->FontSize);
+    const float slotLeft = rowLeft + expressionWidth + gap;
+    const float frameTop = textTop - padY; // text field frame: its baseline matches the expression
+    const float slotPad = size * 0.20f;
+    const ImVec2 slotMin(slotLeft, baseline - size * 0.72f - slotPad); // visible slot around the digits
+    const ImVec2 slotMax(slotLeft + slotWidth, baseline + slotPad);
+    heroCenter_ = ImVec2(centerX, centerY);
+    slotMin_ = slotMin;
+    slotMax_ = slotMax;
+    heroSize_ = size;
+
+    const float enter = EaseOutCubic(static_cast<float>(now_ - questionShownAt_) / 0.22f);
+    const float shakeT = static_cast<float>(now_ - shakeAt_);
+    float shake = 0.0f;
+    if (shakeT >= 0.0f && shakeT < kWrongHoldSeconds) {
+        const float rest = 1.0f - shakeT / kWrongHoldSeconds;
+        shake = std::sin(shakeT * 36.0f) * 12.0f * s * rest * rest;
     }
-    ImGui::Text(u8"正确 %d   ·   连击 %d   ·   本次 +%d XP",
-        session_.correct(), session_.streak(), session_.xpEarned());
-    if (mode == TrainingMode::Survival) {
-        ImGui::SameLine();
-        ImGui::TextColored(Rgb(246, 117, 137), u8"生命 %d / 3", session_.lives());
+    const float lift = (1.0f - enter) * 14.0f * s;
+
+    // The answered question leaves upwards while the next one fades in.
+    const float swapT = static_cast<float>(now_ - swapAt_);
+    if (swapT >= 0.0f && swapT < 0.18f && !swapExpression_.empty()) {
+        const HeroMetrics old = MeasureHero(swapExpression_, swapAnswer_, baseSize);
+        const float oldSize = std::max(
+            baseSize * std::min(1.0f, maxRowWidth / std::max(1.0f, old.rowWidth)), kHeroMinSize * s);
+        const float oldRatio = oldSize / baseSize;
+        const float oldLeft = centerX - old.rowWidth * oldRatio * 0.5f;
+        const float oldBaseline = centerY + oldSize * 0.36f - EaseOutCubic(swapT / 0.18f) * 26.0f * s;
+        const float oldTop = oldBaseline - fonts_.hero->Ascent * (oldSize / fonts_.hero->FontSize);
+        const ImU32 fade = Rgba(palette_.correct, 1.0f - swapT / 0.18f);
+        draw->AddText(fonts_.hero, oldSize, ImVec2(oldLeft, oldTop), fade, swapExpression_.c_str());
+        draw->AddText(fonts_.hero, oldSize,
+            ImVec2(oldLeft + (old.expressionWidth + old.gap + old.padX) * oldRatio, oldTop),
+            fade, swapAnswer_.c_str());
     }
 
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, Rgb(23, 31, 52));
-    ImGui::BeginChild("QuestionCard", ImVec2(0, 246), ImGuiChildFlags_Borders);
-    ImGui::TextDisabled(u8"%s · 难度 %d", OperationName(session_.currentQuestion().operation),
-        session_.currentQuestion().difficulty);
-    ImGui::Dummy(ImVec2(1, 30));
-    if (paused_) {
-        CenterText(u8"训练已暂停", mathFont_);
-        CenterText(u8"点击“继续”回到题目");
-    } else {
-        const std::string expression = session_.currentQuestion().Expression() + " = ?";
-        CenterText(expression.c_str(), mathFont_);
-        if (awaitingNext_) {
-            if (feedback_.correct) {
-                char text[96];
-                std::snprintf(text, sizeof(text), u8"回答正确  +%d XP", feedback_.xpGained);
-                ImGui::PushStyleColor(ImGuiCol_Text, Rgb(78, 214, 164));
-                CenterText(text);
-                ImGui::PopStyleColor();
-            } else {
-                char text[128];
-                std::snprintf(text, sizeof(text), u8"正确答案是 %d", feedback_.correctAnswer);
-                ImGui::PushStyleColor(ImGuiCol_Text, Rgb(248, 117, 137));
-                CenterText(text);
-                ImGui::PopStyleColor();
-            }
-        } else {
-            CenterText(u8"算出结果，按 Enter 提交");
-        }
-    }
-    ImGui::EndChild();
-    ImGui::PopStyleColor();
+    const float rowX = rowLeft + shake;
+    const float rowY = textTop + lift;
+    draw->AddText(fonts_.hero, size, ImVec2(rowX, rowY), Rgba(palette_.ink, enter), expression.c_str());
 
-    ImGui::BeginDisabled(awaitingNext_ || paused_);
-    const float inputWidth = std::min(330.0f, ImGui::GetContentRegionAvail().x - 116.0f);
-    const float rowWidth = inputWidth + 106.0f;
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX()
-        + std::max(0.0f, (ImGui::GetContentRegionAvail().x - rowWidth) * 0.5f));
+    ImVec4 tint = wrongHeld_ ? WithAlpha(palette_.wrong, 0.16f) : palette_.accentSoft;
+    const float flashT = static_cast<float>(now_ - correctFlashAt_);
+    if (flashT >= 0.0f && flashT < 0.32f) {
+        tint = Mix(WithAlpha(palette_.correct, 0.22f), tint, flashT / 0.32f);
+    }
+    draw->AddRectFilled(ImVec2(slotMin.x + shake, slotMin.y + lift), ImVec2(slotMax.x + shake, slotMax.y + lift),
+        Rgba(tint, enter), size * 0.16f);
+
+    // Answer field: ImGui owns the text, this view owns everything around it.
+    ImGui::SetCursorScreenPos(ImVec2(slotLeft + shake, frameTop + lift));
+    ImGui::PushFont(fonts_.hero);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(padX, padY));
+    const ImVec4 clear(0.0f, 0.0f, 0.0f, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, clear);
+    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, clear);
+    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, clear);
+    ImGui::PushStyleColor(ImGuiCol_Text,
+        WithAlpha(wrongHeld_ ? palette_.wrong : palette_.ink, wrongHeld_ ? 1.0f : enter));
+    ImGui::SetNextItemWidth(slotWidth);
     if (focusAnswer_) {
         ImGui::SetKeyboardFocusHere();
         focusAnswer_ = false;
     }
-    ImGui::SetNextItemWidth(inputWidth);
-    const bool enterPressed = ImGui::InputText("##answer", answerBuffer_, sizeof(answerBuffer_),
-        ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_EnterReturnsTrue);
-    ImGui::SameLine();
-    if ((AccentButton(u8"提交", ImVec2(96, 40)) || enterPressed)
-        && answerBuffer_[0] != '\0') {
-        SubmitCurrentAnswer();
+    ImGui::InputText("##answer", answerBuffer_, sizeof(answerBuffer_),
+        ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_CallbackCharFilter, InputCallback, this);
+    answerId_ = ImGui::GetItemID();
+    const bool active = ImGui::IsItemActive();
+    ImGui::PopStyleColor(4);
+    ImGui::PopStyleVar();
+    ImGui::PopFont();
+    if (!active && !popupOpen_) focusAnswer_ = true;
+
+    const int length = static_cast<int>(std::strlen(answerBuffer_));
+    if (!wrongHeld_) {
+        int cursor = length;
+        if (const ImGuiInputTextState* state = ImGui::GetInputTextState(answerId_)) {
+            cursor = std::clamp(state->GetCursorPos(), 0, length);
+        }
+        const float caretX = slotMin.x + shake + padX + TextWidth(fonts_.hero, size, answerBuffer_, cursor);
+        caretX_ = caretX;
+        draw->AddRectFilled(ImVec2(caretX, baseline - size * 0.76f + lift),
+            ImVec2(caretX + 3.0f * s, baseline + size * 0.06f + lift), Rgba(palette_.accent, enter), 1.5f * s);
     }
 
-    const float keyWidth = 82.0f;
-    const float keypadWidth = keyWidth * 3 + 20.0f;
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX()
-        + std::max(0.0f, (ImGui::GetContentRegionAvail().x - keypadWidth) * 0.5f));
-    ImGui::BeginChild("Keypad", ImVec2(keypadWidth, 188), ImGuiChildFlags_None,
-        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoBackground);
-    const auto appendDigit = [this](char digit) {
-        const std::size_t length = std::strlen(answerBuffer_);
-        if (length < 9) {
-            answerBuffer_[length] = digit;
-            answerBuffer_[length + 1] = '\0';
+    // Context line: what is being practised.
+    const float bodySize = fonts_.body->FontSize;
+    const float bodyLine = bodySize * 1.36f;
+    const float contextTop = baseline - size * 0.74f - 22.0f * s - bodyLine + lift;
+    char context[64];
+    std::snprintf(context, sizeof(context), u8" · 难度 %d", question.difficulty);
+    const char* operationName = OperationName(question.operation);
+    const float nameWidth = TextWidth(fonts_.body, bodySize, operationName);
+    const float contextWidth = TextWidth(fonts_.body, bodySize, context);
+    const float contextX = centerX - (nameWidth + contextWidth) * 0.5f;
+    draw->AddText(fonts_.body, bodySize, ImVec2(contextX, contextTop), Rgba(palette_.inkSoft, enter), operationName);
+    draw->AddText(fonts_.body, bodySize, ImVec2(contextX + nameWidth, contextTop), Rgba(palette_.muted, enter), context);
+
+    // Text effects: praise above, feedback below, level up at the top. They
+    // step aside while the settings popup is open.
+    if (!popupOpen_) {
+        praise_.Draw(draw, now_, centerX, contextTop - 30.0f * s - fonts_.heading->FontSize * 0.62f);
+        banner_.Draw(draw, now_, centerX, origin.y + layout.top + 30.0f * s);
+        bannerSub_.Draw(draw, now_, centerX, origin.y + layout.top + 60.0f * s);
+    }
+
+    const float feedbackY = baseline + size * 0.10f + 40.0f * s;
+    if (feedback_.Visible(now_)) {
+        feedback_.Draw(draw, now_, centerX, feedbackY);
+    } else {
+        const bool showHint = session_.answered() < 3 || now_ - lastInputAt_ > 8.0;
+        hintAlpha_ += ((showHint ? 1.0f : 0.0f) - hintAlpha_) * std::min(1.0f, frameDelta_ * 6.0f);
+        if (hintAlpha_ > 0.01f) {
+            DrawCentered(draw, fonts_.body, bodySize, centerX, feedbackY - bodyLine * 0.5f,
+                Rgba(palette_.muted, hintAlpha_),
+                autoJudge_ ? u8"输入答案 · 答对自动下一题 · 答错原题重来" : u8"输入答案，按回车提交");
         }
+    }
+
+    const bool enterPressed = enterRequested_;
+    enterRequested_ = false;
+    if (clearRequested_) {
+        ClearAnswer();
+        clearRequested_ = false;
+    } else if (length > 0) {
+        if (wrongHeld_) {
+            if (enterPressed && std::string(answerBuffer_) != wrongSnapshot_) SubmitCurrentAnswer(false);
+        } else {
+            const long long value = std::strtoll(answerBuffer_, nullptr, 10);
+            if (autoJudge_ && value == question.answer) {
+                SubmitCurrentAnswer(true);
+            } else if (enterPressed) {
+                SubmitCurrentAnswer(false);
+            } else if (autoJudge_ && length >= static_cast<std::size_t>(DigitCount(question.answer))) {
+                SubmitCurrentAnswer(true);
+            }
+        }
+    }
+
+    ImGui::SetCursorScreenPos(ImVec2(origin.x + layout.left, origin.y + layout.bottom));
+    ImGui::Dummy(ImVec2(layout.width, 1.0f));
+}
+
+void App::RenderFooter(const Layout& layout) {
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImVec2 origin = ImGui::GetWindowPos();
+    const float s = uiScale_;
+    const float captionSize = fonts_.caption->FontSize;
+    const float y = origin.y + layout.bottom + 30.0f * s;
+    float x = origin.x + layout.left;
+    float right = origin.x + layout.left + layout.width;
+    char buffer[64];
+
+    const auto piece = [&](const char* text, const ImVec4& color, float size) {
+        DrawText(draw, fonts_.caption, size, ImVec2(x, y - (size - captionSize) * 0.5f), Rgba(color), text);
+        x += TextWidth(fonts_.caption, size, text) + 8.0f * s;
     };
-    for (int number = 1; number <= 9; ++number) {
-        if (number % 3 != 1) ImGui::SameLine();
-        char label[2] = { static_cast<char>('0' + number), '\0' };
-        if (ImGui::Button(label, ImVec2(keyWidth, 40))) {
-            appendDigit(label[0]);
-        }
+    const auto rightPiece = [&](const char* text, const ImVec4& color) {
+        const float width = TextWidth(fonts_.caption, captionSize, text);
+        right -= width;
+        DrawText(draw, fonts_.caption, captionSize, ImVec2(right, y), Rgba(color), text);
+        right -= 8.0f * s;
+    };
+
+    std::snprintf(buffer, sizeof(buffer), u8"今日 %d 题", todayBase_ + session_.answered());
+    piece(buffer, palette_.inkSoft, captionSize);
+    piece(u8"·", palette_.faint, captionSize);
+    const float pulseT = static_cast<float>(now_ - streakPulseAt_);
+    const float pulse = pulseT >= 0.0f && pulseT < 0.26f
+        ? 1.0f + 0.22f * std::sin(3.14159f * pulseT / 0.26f) : 1.0f;
+    std::snprintf(buffer, sizeof(buffer), u8"连击 %d", session_.streak());
+    piece(buffer, session_.streak() >= 2 ? palette_.accent : palette_.muted, captionSize * pulse);
+
+    const LevelInfo level = GetLevelInfo(profile_.totalXp);
+    if (level.level >= 1000) {
+        std::snprintf(buffer, sizeof(buffer), u8"已抵达最高等级");
+    } else {
+        std::snprintf(buffer, sizeof(buffer), u8"再获得 %d 经验升级", level.nextLevelXp - profile_.totalXp);
     }
-    if (ImGui::Button(u8"清空", ImVec2(keyWidth, 40))) {
-        std::memset(answerBuffer_, 0, sizeof(answerBuffer_));
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("0", ImVec2(keyWidth, 40))) appendDigit('0');
-    ImGui::SameLine();
-    if (ImGui::Button("<-", ImVec2(keyWidth, 40))) {
-        const std::size_t length = std::strlen(answerBuffer_);
-        if (length > 0) answerBuffer_[length - 1] = '\0';
-    }
-    ImGui::EndChild();
-    ImGui::EndDisabled();
-    if (awaitingNext_) {
-        if (AccentButton(u8"下一题", ImVec2(130, 36))) AdvanceAfterFeedback();
+    rightPiece(buffer, palette_.muted);
+    const int days = StreakDays();
+    if (days >= 2) {
+        rightPiece(u8"·", palette_.faint);
+        std::snprintf(buffer, sizeof(buffer), u8"连续训练 %d 天", days);
+        rightPiece(buffer, palette_.inkSoft);
     }
 }
 
-void App::RenderSummary() {
-    if (!summaryValid_) {
-        Navigate(Page::Dashboard);
-        return;
-    }
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, Rgb(23, 31, 52));
-    ImGui::BeginChild("SummaryCard", ImVec2(0, 0), ImGuiChildFlags_Borders);
-    CenterText(levelUp_ ? u8"等级提升！" : u8"训练完成", headingFont_);
-    if (levelUp_) {
-        char levelText[96];
-        std::snprintf(levelText, sizeof(levelText), u8"Lv.%d  →  Lv.%d · %s",
-            oldLevel_, newLevel_, RankName(newLevel_));
-        ImGui::PushStyleColor(ImGuiCol_Text, Rgb(174, 156, 250));
-        CenterText(levelText);
-        ImGui::PopStyleColor();
-    } else {
-        CenterText(u8"每一次认真计算，都在拓宽你的能力边界。");
-    }
-    ImGui::Dummy(ImVec2(1, 16));
+App::HeroMetrics App::MeasureHero(const std::string& expression, const std::string& answer, float size) const {
+    HeroMetrics metrics;
+    metrics.padX = size * 0.22f;
+    metrics.padY = size * 0.16f;
+    metrics.gap = size * 0.30f;
+    metrics.expressionWidth = TextWidth(fonts_.hero, size, expression.c_str());
+    const float answerWidth = std::max(TextWidth(fonts_.hero, size, answer.c_str()),
+        TextWidth(fonts_.hero, size, "0"));
+    metrics.slotWidth = answerWidth + metrics.padX * 2.0f;
+    metrics.rowWidth = metrics.expressionWidth + metrics.gap + metrics.slotWidth;
+    return metrics;
+}
 
-    char answered[64];
-    char accuracy[64];
-    char experience[64];
-    char streak[64];
-    std::snprintf(answered, sizeof(answered), "%d", lastSummary_.answered);
-    std::snprintf(accuracy, sizeof(accuracy), "%.0f%%",
-        Accuracy(lastSummary_.correct, lastSummary_.answered));
-    std::snprintf(experience, sizeof(experience), "+%d", lastSummary_.xpEarned);
-    std::snprintf(streak, sizeof(streak), "%d", lastSummary_.bestStreak);
-    const float width = ImGui::GetContentRegionAvail().x;
-    const float cardWidth = (width - 30.0f) / 4.0f;
-    const char* labels[] = { u8"完成题数", u8"正确率", u8"获得经验", u8"最高连击" };
-    const char* values[] = { answered, accuracy, experience, streak };
-    for (int index = 0; index < 4; ++index) {
-        if (index > 0) ImGui::SameLine();
-        ImGui::BeginChild((std::string("SummaryMetric") + std::to_string(index)).c_str(),
-            ImVec2(cardWidth, 94), ImGuiChildFlags_Borders);
-        ImGui::TextDisabled("%s", labels[index]);
-        ImGui::PushFont(headingFont_);
-        ImGui::TextUnformatted(values[index]);
-        ImGui::PopFont();
-        ImGui::EndChild();
-    }
-    ImGui::Dummy(ImVec2(1, 12));
-    ImGui::Text(u8"训练模式：%s", ModeName(lastSummary_.settings.mode));
-    ImGui::SameLine();
-    ImGui::TextDisabled(u8"用时 %s · 答对 %d / %d",
-        FormatDuration(lastSummary_.durationSeconds).c_str(),
-        lastSummary_.correct, lastSummary_.answered);
+int App::StreakDays() const {
+    if (answeredTodayAtStart_) return std::max(1, streakBase_);
+    return session_.answered() > 0 ? streakBase_ + 1 : streakBase_;
+}
 
-    std::vector<Attempt> wrongAttempts;
-    for (const Attempt& attempt : lastSummary_.attempts) {
-        if (!attempt.correct) wrongAttempts.push_back(attempt);
-    }
-    if (!wrongAttempts.empty()) {
-        ImGui::Dummy(ImVec2(1, 8));
-        ImGui::TextColored(Rgb(248, 172, 111), u8"本组错题");
-        const std::size_t count = std::min<std::size_t>(5, wrongAttempts.size());
-        for (std::size_t index = 0; index < count; ++index) {
-            const Attempt& attempt = wrongAttempts[index];
-            ImGui::Text("%s = %d", attempt.question.Expression().c_str(), attempt.question.answer);
-            ImGui::SameLine();
-            ImGui::TextDisabled(u8"你的答案：%d", attempt.givenAnswer);
+void App::ClearAnswer() {
+    answerBuffer_[0] = '\0';
+    if (answerId_ != 0) {
+        if (ImGuiInputTextState* state = ImGui::GetInputTextState(answerId_)) {
+            state->ReloadUserBufAndMoveToEnd();
         }
     }
-    ImGui::Dummy(ImVec2(1, 18));
-    if (AccentButton(u8"再来一组", ImVec2(160, 44))) {
-        if (lastConfiguration_.mode == TrainingMode::Review) StartReview();
-        else StartSession(lastConfiguration_);
+}
+
+void App::SubmitCurrentAnswer(bool autoJudged) {
+    const Question& question = session_.currentQuestion();
+    const long long typed = std::strtoll(answerBuffer_, nullptr, 10);
+    const int given = static_cast<int>(std::clamp<long long>(typed, INT_MIN, INT_MAX));
+    const double elapsed = questionElapsed_;
+    const int levelBefore = GetLevelInfo(profile_.totalXp).level;
+    const int capBefore = DifficultyCap(levelBefore);
+    const int difficultyBefore = question.difficulty;
+    const int recordBefore = profile_.bestStreak;
+    const std::string expression = question.Expression() + " =";
+
+    lastResult_ = session_.SubmitAnswer(given, elapsed);
+    const bool correct = lastResult_.correct;
+    Attempt attempt = session_.lastAttempt();
+    attempt.eventId = ++attemptEventId_;
+
+    RetryPendingAttempts();
+    if (database_.SaveAttempt(attempt, lastResult_.xpDelta, session_.streak())) {
+        ++savedAttempts_;
+        profile_ = database_.LoadProfile();
+    } else {
+        pendingAttempts_.push_back(attempt);
+        profile_.totalXp = std::max(0, profile_.totalXp + lastResult_.xpDelta);
+        profile_.bestStreak = std::max(profile_.bestStreak, session_.streak());
+        ShowToast(u8"暂时无法保存，将自动重试；请先不要关闭应用。", 6.0);
     }
-    ImGui::SameLine();
-    if (ImGui::Button(u8"返回主页", ImVec2(160, 44))) Navigate(Page::Dashboard);
-    ImGui::SameLine();
-    if (ImGui::Button(u8"查看错题本", ImVec2(160, 44))) Navigate(Page::Mistakes);
+    const int levelAfter = GetLevelInfo(profile_.totalXp).level;
+    const int capAfter = DifficultyCap(levelAfter);
+
+    questionElapsed_ = 0.0;
+    lastInputAt_ = now_;
+    const float s = uiScale_;
+    const float bodySize = fonts_.body->FontSize;
+    const float headingSize = fonts_.heading->FontSize;
+    const float displaySize = fonts_.display->FontSize;
+
+    if (correct) {
+        swapExpression_ = expression;
+        swapAnswer_ = std::to_string(given);
+        swapAt_ = now_;
+        correctFlashAt_ = now_;
+        session_.Advance();
+        questionShownAt_ = now_;
+        streakPulseAt_ = now_;
+        if (autoJudged) ignoreDigitsUntil_ = now_ + kGuardSeconds;
+        ClearAnswer();
+
+        char number[32];
+        std::snprintf(number, sizeof(number), "+%d", lastResult_.xpGained);
+        std::vector<FxSegment> line;
+        line.push_back({ number, fonts_.display, displaySize, palette_.correct });
+        if (attempt.firstTry) {
+            char seconds[48];
+            std::snprintf(seconds, sizeof(seconds), u8"  %.1f 秒", elapsed);
+            line.push_back({ seconds, fonts_.body, bodySize, palette_.muted });
+        }
+        feedback_.Show(std::move(line), now_, 0.16f, 0.5f, 0.25f, 10.0f * s, 0.03f, false);
+
+        const int streak = session_.streak();
+        const int nextDifficulty = session_.currentQuestion().difficulty;
+        std::vector<FxSegment> praise;
+        char count[32];
+        if (recordBefore > 0 && streak > recordBefore && streak >= 5) {
+            std::snprintf(count, sizeof(count), u8"新纪录  连对 %d", streak);
+            praise.push_back({ count, fonts_.heading, headingSize, palette_.gold });
+        } else if (IsStreakMilestone(streak)) {
+            std::snprintf(count, sizeof(count), "%d", streak);
+            praise.push_back({ u8"连对 ", fonts_.heading, headingSize, palette_.ink });
+            praise.push_back({ count, fonts_.display, displaySize, palette_.accent });
+            praise.push_back({ u8"  ", fonts_.heading, headingSize, palette_.accent });
+            praise.push_back({ StreakWord(streak), fonts_.heading, headingSize, palette_.accent });
+        } else if (nextDifficulty > difficultyBefore) {
+            std::snprintf(count, sizeof(count), "%d", nextDifficulty);
+            praise.push_back({ u8"难度 ", fonts_.body, bodySize, palette_.muted });
+            praise.push_back({ count, fonts_.display, displaySize, palette_.accent });
+            praise.push_back({ u8" ↑", fonts_.body, bodySize, palette_.accent });
+        } else if (nextDifficulty < difficultyBefore) {
+            std::snprintf(count, sizeof(count), "%d", nextDifficulty);
+            praise.push_back({ u8"难度 ", fonts_.body, bodySize, palette_.muted });
+            praise.push_back({ count, fonts_.display, displaySize, palette_.muted });
+            praise.push_back({ u8" ↓", fonts_.body, bodySize, palette_.muted });
+        }
+        if (!praise.empty()) praise_.Show(std::move(praise), now_, 0.2f, 1.0f, 0.3f, 8.0f * s, 0.0f, true);
+
+        if (levelAfter > levelBefore) {
+            char levelText[32];
+            std::snprintf(levelText, sizeof(levelText), "Lv.%d", levelAfter);
+            banner_.Show({ { u8"升级", fonts_.body, bodySize, palette_.gold },
+                { u8"  ", fonts_.body, bodySize, palette_.gold },
+                { levelText, fonts_.display, displaySize, palette_.gold },
+                { u8"  ", fonts_.heading, headingSize, palette_.ink },
+                { EvolutionName(levelAfter), fonts_.heading, headingSize, palette_.ink } },
+                now_, 0.2f, 1.8f, 0.4f, 10.0f * s, 0.045f, false);
+            if (capAfter > capBefore) {
+                char unlock[48];
+                std::snprintf(unlock, sizeof(unlock), u8"解锁 难度 %d", capAfter);
+                bannerSub_.Show({ { unlock, fonts_.body, bodySize, palette_.inkSoft } },
+                    now_ + 0.35, 0.2f, 1.45f, 0.4f, 8.0f * s, 0.03f, false);
+            }
+            levelFlashAt_ = now_;
+            xpFractionShown_ = GetLevelInfo(profile_.totalXp).Fraction();
+            session_.SetDifficultyCap(capAfter);
+        }
+    } else {
+        // Keep the wrong answer on screen while it shakes, then clear it if
+        // the user has not started correcting it.
+        wrongHeld_ = true;
+        wrongSnapshot_ = answerBuffer_;
+        wrongClearAt_ = now_ + kWrongHoldSeconds;
+        shakeAt_ = now_;
+        feedback_.Show({ { u8"再试一次", fonts_.body, bodySize, palette_.wrong } },
+            now_, 0.08f, 0.5f, 0.2f, 6.0f * s, 0.0f, false);
+    }
+}
+
+void App::SaveActiveSession() {
+    if (savedAttempts_ <= 0) return;
+    SessionSummary summary = session_.Summary(SteadySeconds() - sessionStartedAt_);
+    summary.answered = savedAttempts_;
+    summary.attempts.clear();
+    database_.FinishSession(summary);
+}
+
+void App::RetryPendingAttempts() {
+    while (!pendingAttempts_.empty()) {
+        const Attempt& attempt = pendingAttempts_.front();
+        if (!database_.SaveAttempt(attempt, attempt.xpDelta, session_.streak())) return;
+        pendingAttempts_.erase(pendingAttempts_.begin());
+        ++savedAttempts_;
+        profile_ = database_.LoadProfile();
+    }
+}
+
+void App::RefreshStatistics() {
+    statistics_ = database_.LoadStatistics();
+}
+
+void App::RefreshHistory() {
+    history_ = database_.LoadRecentAttempts(1000, historyRange_ == 1 ? 7 : historyRange_ == 2 ? 30 : 0);
+    statistics_ = database_.LoadStatistics();
+}
+
+void App::Navigate(Page page) {
+    if (page == page_) return;
+    page_ = page;
+    if (page == Page::Practice) {
+        focusAnswer_ = true;
+    } else if (page == Page::Statistics) {
+        RefreshStatistics();
+    } else {
+        RefreshHistory();
+    }
+}
+
+void App::SetOperation(Operation operation) {
+    configuration_.operation = operation;
+    session_.SetOperation(operation);
+    database_.SetSetting("operation", static_cast<int>(operation));
+}
+
+void App::SetDifficulty(int difficulty) {
+    configuration_.difficulty = std::clamp(difficulty, 1, 5);
+    configuration_.mode = TrainingMode::Fixed;
+    session_.SetDifficulty(configuration_.difficulty);
+    database_.SetSetting("difficulty", configuration_.difficulty);
+    database_.SetSetting("adaptive", 0);
+}
+
+void App::SetAdaptive(bool enabled) {
+    configuration_.mode = enabled ? TrainingMode::Continuous : TrainingMode::Fixed;
+    if (enabled) session_.EnableAdaptive();
+    else session_.SetDifficulty(configuration_.difficulty);
+    database_.SetSetting("adaptive", enabled ? 1 : 0);
+}
+
+void App::SetAutoJudge(bool enabled) {
+    autoJudge_ = enabled;
+    database_.SetSetting("auto_judge", enabled ? 1 : 0);
+}
+
+void App::SetDark(bool enabled) {
+    dark_ = enabled;
+    palette_ = dark_ ? MakeDarkPalette() : MakeLightPalette();
+    ApplyTheme(palette_, uiScale_);
+    database_.SetSetting("dark", dark_ ? 1 : 0);
+}
+
+void App::ShowToast(const std::string& message, double seconds) {
+    toast_ = message;
+    toastUntil_ = now_ + seconds;
+}
+
+void App::RenderToast(const Layout& layout) {
+    if (toast_.empty() || now_ >= toastUntil_) return;
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImVec2 origin = ImGui::GetWindowPos();
+    const float s = uiScale_;
+    const float size = fonts_.body->FontSize;
+    const float boxWidth = TextWidth(fonts_.body, size, toast_.c_str()) + 36.0f * s;
+    const float boxHeight = size * 1.36f + 18.0f * s;
+    const float x = origin.x + layout.left + layout.width * 0.5f - boxWidth * 0.5f;
+    const float y = origin.y + layout.bottom - boxHeight - 12.0f * s;
+    draw->AddRectFilled(ImVec2(x, y), ImVec2(x + boxWidth, y + boxHeight), Rgba(palette_.wrong), boxHeight * 0.5f);
+    DrawText(draw, fonts_.body, size, ImVec2(x + 18.0f * s, y + 9.0f * s), Rgba(palette_.onAccent), toast_.c_str());
+}
+
+std::vector<std::string> App::BuildAdvice() const {
+    std::vector<std::string> lines;
+    const OperationStat* weakest = nullptr;
+    const OperationStat* slowest = nullptr;
+    const OperationStat* fastest = nullptr;
+    double weakestAccuracy = 1.0;
+    for (const OperationStat& stat : statistics_.operations) {
+        if (stat.firstTry >= 10) {
+            const double accuracy = static_cast<double>(stat.firstTryCorrect) / stat.firstTry;
+            if (accuracy < 0.9 && accuracy < weakestAccuracy) {
+                weakest = &stat;
+                weakestAccuracy = accuracy;
+            }
+        }
+        if (stat.samples >= 10 && stat.recentSamples >= 5) {
+            if (stat.speedChange > 0.05 && (!slowest || stat.speedChange > slowest->speedChange)) slowest = &stat;
+            if (stat.speedChange < -0.05 && (!fastest || stat.speedChange < fastest->speedChange)) fastest = &stat;
+        }
+    }
+    char text[160];
+    if (weakest) {
+        std::snprintf(text, sizeof(text), u8"首答正确率最低：%s · 难度 %d（%.0f%%）。固定这个难度多练几组。",
+            OperationName(weakest->operation), weakest->difficulty, weakestAccuracy * 100.0);
+        lines.push_back(text);
+    }
+    if (slowest) {
+        std::snprintf(text, sizeof(text), u8"近期变慢：%s · 难度 %d（+%.0f%%）。放慢一点，先把准确率稳住。",
+            OperationName(slowest->operation), slowest->difficulty, slowest->speedChange * 100.0);
+        lines.push_back(text);
+    } else if (fastest) {
+        std::snprintf(text, sizeof(text), u8"进步最快：%s · 难度 %d（%.0f%%）。保持这个节奏。",
+            OperationName(fastest->operation), fastest->difficulty, -fastest->speedChange * 100.0);
+        lines.push_back(text);
+    }
+    if (lines.empty()) {
+        lines.push_back(u8"继续练习：每个专项满 10 道首答后，这里会给出提速建议。");
+    }
+    return lines;
+}
+
+void App::RenderStatistics(const Layout& layout) {
+    const ImVec2 origin = ImGui::GetWindowPos();
+    const float s = uiScale_;
+    const ImVec2 padding = ImGui::GetStyle().WindowPadding;
+    ImGui::SetCursorScreenPos(ImVec2(origin.x + layout.left - padding.x, origin.y + layout.top - padding.y));
+    ImGui::BeginChild("MainContent",
+        ImVec2(layout.width + padding.x * 2.0f, ImGui::GetWindowHeight() - layout.top + padding.y),
+        ImGuiChildFlags_None);
+    const float width = ImGui::GetContentRegionAvail().x;
+
+    ImGui::PushFont(fonts_.heading);
+    ImGui::TextUnformatted(u8"训练统计");
+    ImGui::PopFont();
+    ImGui::TextDisabled(u8"首答 = 这道题第一次提交就答对。速度取中位数，个别慢题不会拉偏结论。");
+    ImGui::Dummy(ImVec2(0.0f, 6.0f * s));
+
+    struct Tile {
+        const char* label;
+        char value[48];
+        char sub[64];
+    };
+    Tile tiles[4];
+    tiles[0].label = u8"累计答题";
+    std::snprintf(tiles[0].value, sizeof(tiles[0].value), "%d", statistics_.totalAnswered);
+    std::snprintf(tiles[0].sub, sizeof(tiles[0].sub), u8"今日 %d 题", statistics_.todayAnswered);
+    tiles[1].label = u8"首答正确率";
+    if (statistics_.firstSubmissions > 0) {
+        std::snprintf(tiles[1].value, sizeof(tiles[1].value), "%.0f%%",
+            100.0 * statistics_.firstTryCorrect / statistics_.firstSubmissions);
+    } else {
+        std::snprintf(tiles[1].value, sizeof(tiles[1].value), u8"—");
+    }
+    std::snprintf(tiles[1].sub, sizeof(tiles[1].sub), u8"首答答对 %d / %d",
+        statistics_.firstTryCorrect, statistics_.firstSubmissions);
+    tiles[2].label = u8"首答中位耗时";
+    if (statistics_.firstTryCorrect > 0) {
+        std::snprintf(tiles[2].value, sizeof(tiles[2].value), u8"%.1f 秒", statistics_.averageSeconds);
+    } else {
+        std::snprintf(tiles[2].value, sizeof(tiles[2].value), u8"—");
+    }
+    std::snprintf(tiles[2].sub, sizeof(tiles[2].sub), u8"来自 %d 道首答答对题", statistics_.firstTryCorrect);
+    tiles[3].label = u8"最高连击";
+    std::snprintf(tiles[3].value, sizeof(tiles[3].value), "%d", statistics_.bestStreak);
+    if (statistics_.dailyStreak > 0) {
+        std::snprintf(tiles[3].sub, sizeof(tiles[3].sub), u8"连续训练 %d 天", statistics_.dailyStreak);
+    } else {
+        std::snprintf(tiles[3].sub, sizeof(tiles[3].sub), u8"今天就是第一天");
+    }
+
+    const float tileGap = 14.0f * s;
+    const float tileWidth = (width - tileGap * 3.0f) / 4.0f;
+    const float tileHeight = 120.0f * s;
+    for (int index = 0; index < 4; ++index) {
+        if (index > 0) ImGui::SameLine(0.0f, tileGap);
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, palette_.surface);
+        ImGui::BeginChild(tiles[index].label, ImVec2(tileWidth, tileHeight), ImGuiChildFlags_None);
+        ImGui::TextDisabled("%s", tiles[index].label);
+        ImGui::PushFont(fonts_.heading);
+        ImGui::TextUnformatted(tiles[index].value);
+        ImGui::PopFont();
+        ImGui::TextDisabled("%s", tiles[index].sub);
+        ImGui::EndChild();
+        ImGui::PopStyleColor();
+    }
+
+    // Last seven days: one bar per day, the median first-try time underneath.
+    ImGui::Dummy(ImVec2(0.0f, 14.0f * s));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, palette_.surface);
+    ImGui::BeginChild("WeekChart", ImVec2(width, 214.0f * s), ImGuiChildFlags_None);
+    ImGui::TextUnformatted(u8"最近 7 天");
+    ImGui::TextDisabled(u8"柱高 = 提交数 · 柱下 = 首答中位耗时");
+    const ImVec2 plot = ImGui::GetCursorScreenPos();
+    const float plotWidth = ImGui::GetContentRegionAvail().x;
+    ImGui::Dummy(ImVec2(plotWidth, 1.0f));
+    {
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        const float captionSize = fonts_.caption->FontSize;
+        const float labelHeight = captionSize * 1.36f;
+        const float barMax = 56.0f * s;
+        const float floorY = plot.y + labelHeight + barMax + 6.0f * s;
+        int peak = 1;
+        for (const DailyStat& day : statistics_.week) peak = std::max(peak, day.answered);
+        const float column = plotWidth / 7.0f;
+        const float barWidth = std::min(34.0f * s, column * 0.5f);
+        for (std::size_t index = 0; index < statistics_.week.size() && index < 7; ++index) {
+            const DailyStat& day = statistics_.week[index];
+            const float center = plot.x + column * (static_cast<float>(index) + 0.5f);
+            const bool today = index + 1 == statistics_.week.size();
+            if (day.answered > 0) {
+                const float barHeight = std::max(3.0f * s, barMax * day.answered / peak);
+                draw->AddRectFilled(ImVec2(center - barWidth * 0.5f, floorY - barHeight),
+                    ImVec2(center + barWidth * 0.5f, floorY),
+                    Rgba(today ? palette_.accent : WithAlpha(palette_.accent, 0.42f)),
+                    5.0f * s, ImDrawFlags_RoundCornersTop);
+                char count[16];
+                std::snprintf(count, sizeof(count), "%d", day.answered);
+                DrawCentered(draw, fonts_.caption, captionSize, center, floorY - barHeight - labelHeight,
+                    Rgba(palette_.inkSoft), count);
+            } else {
+                draw->AddRectFilled(ImVec2(center - barWidth * 0.5f, floorY - 2.0f * s),
+                    ImVec2(center + barWidth * 0.5f, floorY), Rgba(palette_.hairline), s);
+            }
+            DrawCentered(draw, fonts_.caption, captionSize, center, floorY + 6.0f * s,
+                Rgba(today ? palette_.inkSoft : palette_.muted), day.day.c_str());
+            if (day.firstTryCorrect > 0) {
+                char seconds[24];
+                std::snprintf(seconds, sizeof(seconds), "%.1fs", day.medianSeconds);
+                DrawCentered(draw, fonts_.caption, captionSize, center, floorY + 6.0f * s + labelHeight,
+                    Rgba(palette_.faint), seconds);
+            }
+        }
+    }
     ImGui::EndChild();
     ImGui::PopStyleColor();
+
+    // Speed by operation and difficulty.
+    ImGui::Dummy(ImVec2(0.0f, 14.0f * s));
+    ImGui::TextUnformatted(u8"专项速度");
+    ImGui::TextDisabled(u8"同一题型、同一难度：全部历史与最近 20 题的中位耗时对比。负数表示变快。");
+    if (statistics_.operations.empty()) {
+        ImGui::TextDisabled(u8"完成几道题后，这里会出现你的专项分析。");
+    } else if (ImGui::BeginTable("Skills", 7, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
+        ImGui::TableSetupColumn(u8"题型");
+        ImGui::TableSetupColumn(u8"难度");
+        ImGui::TableSetupColumn(u8"题数");
+        ImGui::TableSetupColumn(u8"首答正确率");
+        ImGui::TableSetupColumn(u8"历史中位");
+        ImGui::TableSetupColumn(u8"近期中位");
+        ImGui::TableSetupColumn(u8"趋势");
+        ImGui::TableHeadersRow();
+        for (const OperationStat& stat : statistics_.operations) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn(); ImGui::TextUnformatted(OperationName(stat.operation));
+            ImGui::TableNextColumn(); ImGui::Text("%d", stat.difficulty);
+            ImGui::TableNextColumn(); ImGui::Text("%d", stat.answered);
+            ImGui::TableNextColumn();
+            if (stat.firstTry > 0) ImGui::Text("%.0f%%", 100.0 * stat.firstTryCorrect / stat.firstTry);
+            else ImGui::TextDisabled(u8"—");
+            ImGui::TableNextColumn();
+            if (stat.samples > 0) ImGui::Text(u8"%.1f 秒", stat.medianSeconds);
+            else ImGui::TextDisabled(u8"—");
+            ImGui::TableNextColumn();
+            if (stat.recentSamples > 0) ImGui::Text(u8"%.1f 秒", stat.recentMedianSeconds);
+            else ImGui::TextDisabled(u8"—");
+            ImGui::TableNextColumn();
+            if (stat.samples >= 10 && stat.recentSamples >= 5) {
+                if (stat.speedChange <= -0.03) {
+                    ImGui::TextColored(palette_.correct, u8"↓ %.0f%%", -stat.speedChange * 100.0);
+                } else if (stat.speedChange >= 0.03) {
+                    ImGui::TextColored(palette_.wrong, u8"↑ %.0f%%", stat.speedChange * 100.0);
+                } else {
+                    ImGui::TextDisabled(u8"持平");
+                }
+            } else {
+                ImGui::TextDisabled(u8"积累中");
+            }
+        }
+        ImGui::EndTable();
+    }
+
+    const std::vector<std::string> advice = BuildAdvice();
+    ImGui::Dummy(ImVec2(0.0f, 14.0f * s));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, palette_.surface);
+    ImGui::BeginChild("Advice", ImVec2(width, (54.0f + 30.0f * advice.size()) * s), ImGuiChildFlags_None);
+    ImGui::TextUnformatted(u8"下一步建议");
+    for (const std::string& line : advice) ImGui::TextColored(palette_.inkSoft, "%s", line.c_str());
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+
+    ImGui::EndChild();
 }
 
-void App::RenderStatistics() {
-    char sessions[64];
-    char accuracy[64];
-    char average[64];
-    char streak[64];
-    std::snprintf(sessions, sizeof(sessions), "%d", statistics_.totalSessions);
-    std::snprintf(accuracy, sizeof(accuracy), "%.0f%%",
-        Accuracy(statistics_.totalCorrect, statistics_.totalAnswered));
-    std::snprintf(average, sizeof(average), "%.1fs", statistics_.averageSeconds);
-    std::snprintf(streak, sizeof(streak), "%d", statistics_.bestStreak);
+void App::RenderHistory(const Layout& layout) {
+    const ImVec2 origin = ImGui::GetWindowPos();
+    const float s = uiScale_;
+    const ImVec2 padding = ImGui::GetStyle().WindowPadding;
+    ImGui::SetCursorScreenPos(ImVec2(origin.x + layout.left - padding.x, origin.y + layout.top - padding.y));
+    ImGui::BeginChild("MainContent",
+        ImVec2(layout.width + padding.x * 2.0f, ImGui::GetWindowHeight() - layout.top + padding.y),
+        ImGuiChildFlags_None);
     const float width = ImGui::GetContentRegionAvail().x;
-    const float cardWidth = (width - 30.0f) / 4.0f;
-    const char* labels[] = { u8"训练场次", u8"总正确率", u8"平均用时", u8"最高连击" };
-    const char* values[] = { sessions, accuracy, average, streak };
-    for (int index = 0; index < 4; ++index) {
-        if (index > 0) ImGui::SameLine();
-        ImGui::BeginChild((std::string("StatMetric") + std::to_string(index)).c_str(),
-            ImVec2(cardWidth, 94), ImGuiChildFlags_Borders);
-        ImGui::TextDisabled("%s", labels[index]);
-        ImGui::PushFont(headingFont_);
-        ImGui::TextUnformatted(values[index]);
-        ImGui::PopFont();
-        ImGui::EndChild();
+
+    ImGui::PushFont(fonts_.heading);
+    ImGui::TextUnformatted(u8"练习历史");
+    ImGui::PopFont();
+    ImGui::TextDisabled(u8"按提交时间倒序。首答表示这道题没有经历重试。");
+
+    static const char* const operations[] = {
+        u8"全部题型", u8"加法", u8"减法", u8"乘法", u8"除法", u8"平方", u8"开方", u8"百分比"
+    };
+    static const char* const results[] = { u8"全部结果", u8"答对", u8"答错" };
+    static const char* const ranges[] = { u8"全部时间", u8"最近 7 天", u8"最近 30 天" };
+    ImGui::SetNextItemWidth(150.0f * s);
+    if (ImGui::Combo("##historyOperation", &historyOperation_, operations, 8)) RefreshHistory();
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(120.0f * s);
+    if (ImGui::Combo("##historyResult", &historyResult_, results, 3)) RefreshHistory();
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(140.0f * s);
+    if (ImGui::Combo("##historyRange", &historyRange_, ranges, 3)) RefreshHistory();
+
+    const auto matches = [&](const AttemptRecord& record) {
+        if (historyOperation_ > 0
+            && static_cast<int>(record.question.operation) != historyOperation_ - 1) return false;
+        if (historyResult_ == 1 && !record.correct) return false;
+        if (historyResult_ == 2 && record.correct) return false;
+        return true;
+    };
+    int visible = 0;
+    for (const AttemptRecord& record : history_) {
+        if (matches(record)) ++visible;
     }
-    ImGui::Dummy(ImVec2(1, 10));
-    ImGui::TextUnformatted(u8"最近 7 天答题量");
-    std::array<float, 7> valuesByDay{};
-    for (std::size_t index = 0; index < statistics_.week.size() && index < valuesByDay.size(); ++index) {
-        valuesByDay[index] = static_cast<float>(statistics_.week[index].answered);
-    }
-    ImGui::PlotHistogram("##week", valuesByDay.data(), static_cast<int>(valuesByDay.size()),
-        0, nullptr, 0.0f, FLT_MAX, ImVec2(-FLT_MIN, 130));
-    if (!statistics_.week.empty()) {
-        for (const DailyStat& day : statistics_.week) {
-            ImGui::TextDisabled("%s  %d/%d", day.day.c_str(), day.correct, day.answered);
-        }
-    }
-    ImGui::Dummy(ImVec2(1, 8));
-    ImGui::TextUnformatted(u8"最近训练记录");
-    if (ImGui::BeginTable("RecentSessions", 6,
-        ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchSame)) {
+    ImGui::TextDisabled(u8"显示最近 %d 条（最多读取最近 1000 条）", visible);
+
+    const float tableHeight = std::max(220.0f * s, ImGui::GetContentRegionAvail().y * 0.55f);
+    if (ImGui::BeginTable("Attempts", 7, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg
+        | ImGuiTableFlags_ScrollY, ImVec2(width, tableHeight))) {
         ImGui::TableSetupColumn(u8"时间");
-        ImGui::TableSetupColumn(u8"模式");
-        ImGui::TableSetupColumn(u8"题数");
-        ImGui::TableSetupColumn(u8"正确率");
-        ImGui::TableSetupColumn(u8"用时");
+        ImGui::TableSetupColumn(u8"题目");
+        ImGui::TableSetupColumn(u8"你的答案");
+        ImGui::TableSetupColumn(u8"结果");
+        ImGui::TableSetupColumn(u8"首答");
+        ImGui::TableSetupColumn(u8"耗时");
         ImGui::TableSetupColumn(u8"经验");
         ImGui::TableHeadersRow();
-        for (const SessionRecord& record : statistics_.recentSessions) {
+        int displayed = 0;
+        for (const AttemptRecord& record : history_) {
+            if (!matches(record)) continue;
             ImGui::TableNextRow();
+            ImGui::TableNextColumn(); ImGui::TextUnformatted(ShortTime(record.createdAt).c_str());
             ImGui::TableNextColumn();
-            ImGui::TextUnformatted(record.startedAt.c_str());
+            ImGui::Text("%s = %d", record.question.Expression().c_str(), record.question.answer);
+            ImGui::TableNextColumn(); ImGui::Text("%d", record.givenAnswer);
             ImGui::TableNextColumn();
-            ImGui::TextUnformatted(ModeName(record.mode));
-            ImGui::TableNextColumn();
-            ImGui::Text("%d", record.answered);
-            ImGui::TableNextColumn();
-            ImGui::Text("%.0f%%", Accuracy(record.correct, record.answered));
-            ImGui::TableNextColumn();
-            ImGui::TextUnformatted(FormatDuration(record.durationSeconds).c_str());
-            ImGui::TableNextColumn();
-            ImGui::Text("+%d XP", record.xpEarned);
+            ImGui::TextColored(record.correct ? palette_.correct : palette_.wrong, "%s",
+                record.correct ? u8"答对" : u8"答错");
+            ImGui::TableNextColumn(); ImGui::Text("%s", record.firstTry ? u8"是" : u8"否");
+            ImGui::TableNextColumn(); ImGui::Text(u8"%.1f 秒", record.elapsedSeconds);
+            ImGui::TableNextColumn(); ImGui::Text("%+d", record.xpEarned);
+            if (++displayed >= 200) break;
         }
         ImGui::EndTable();
     }
-    if (!statistics_.operations.empty()) {
-        ImGui::Dummy(ImVec2(1, 8));
-        ImGui::TextUnformatted(u8"各运算掌握情况");
-        for (const OperationStat& operation : statistics_.operations) {
-            ImGui::Text("%s  ·  %d/%d  ·  平均 %.1f 秒", OperationName(operation.operation),
-                operation.correct, operation.answered, operation.averageSeconds);
-        }
-    }
-}
 
-void App::RenderMistakes() {
-    ImGui::TextDisabled(u8"系统自动收集答错的题目，相同题目会合并。复练答对后仍保留历史记录。 ");
-    if (AccentButton(u8"开始错题复练", ImVec2(180, 42), true)) StartReview();
-    ImGui::SameLine();
-    ImGui::TextDisabled(u8"当前可复练 %d 题", static_cast<int>(reviewQuestions_.size()));
-    ImGui::Dummy(ImVec2(1, 8));
-    if (reviewQuestions_.empty()) {
-        ImGui::BeginChild("EmptyReview", ImVec2(0, 220), ImGuiChildFlags_Borders);
-        ImGui::Dummy(ImVec2(1, 65));
-        CenterText(u8"错题本空空如也", headingFont_);
-        CenterText(u8"完成训练后，答错的题目会出现在这里。");
-        ImGui::EndChild();
-        return;
-    }
-    if (ImGui::BeginTable("ReviewQuestions", 4,
-        ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY,
-        ImVec2(0, 0))) {
-        ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed, 50.0f);
-        ImGui::TableSetupColumn(u8"题目");
-        ImGui::TableSetupColumn(u8"正确答案");
-        ImGui::TableSetupColumn(u8"难度");
+    ImGui::Dummy(ImVec2(0.0f, 10.0f * s));
+    ImGui::TextUnformatted(u8"训练汇总");
+    if (ImGui::BeginTable("Sessions", 5, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
+        ImGui::TableSetupColumn(u8"开始时间");
+        ImGui::TableSetupColumn(u8"提交 / 答对");
+        ImGui::TableSetupColumn(u8"用时");
+        ImGui::TableSetupColumn(u8"经验");
+        ImGui::TableSetupColumn(u8"模式");
         ImGui::TableHeadersRow();
-        for (std::size_t index = 0; index < reviewQuestions_.size(); ++index) {
-            const Question& question = reviewQuestions_[index];
+        for (const SessionRecord& session : statistics_.recentSessions) {
             ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            ImGui::Text("%d", static_cast<int>(index + 1));
-            ImGui::TableNextColumn();
-            ImGui::Text("%s = ?", question.Expression().c_str());
-            ImGui::TableNextColumn();
-            ImGui::Text("%d", question.answer);
-            ImGui::TableNextColumn();
-            ImGui::Text("Lv.%d", question.difficulty);
+            ImGui::TableNextColumn(); ImGui::TextUnformatted(ShortTime(session.startedAt).c_str());
+            ImGui::TableNextColumn(); ImGui::Text("%d / %d", session.answered, session.correct);
+            ImGui::TableNextColumn(); ImGui::Text(u8"%.0f 秒", session.durationSeconds);
+            ImGui::TableNextColumn(); ImGui::Text("%+d", session.xpEarned);
+            ImGui::TableNextColumn(); ImGui::TextUnformatted(ModeName(session.mode));
         }
         ImGui::EndTable();
     }
-}
-
-void App::RenderAchievements() {
-    const LevelInfo info = GetLevelInfo(profile_.totalXp);
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, Rgb(42, 34, 72));
-    ImGui::BeginChild("LevelHero", ImVec2(0, 158), ImGuiChildFlags_Borders);
-    ImGui::TextDisabled("CURRENT LEVEL");
-    char level[64];
-    std::snprintf(level, sizeof(level), "Lv.%d  %s", info.level, RankName(info.level));
-    ImGui::PushFont(headingFont_);
-    ImGui::TextUnformatted(level);
-    ImGui::PopFont();
-    char progress[96];
-    std::snprintf(progress, sizeof(progress), u8"%d / %d XP · 累计 %d XP",
-        info.XpInLevel(), info.XpNeeded(), profile_.totalXp);
-    ImGui::ProgressBar(info.Fraction(), ImVec2(-FLT_MIN, 14), progress);
-    ImGui::TextDisabled(u8"难度三 Lv.3 解锁 · 难度四 Lv.6 解锁 · 难度五 Lv.12 解锁");
     ImGui::EndChild();
-    ImGui::PopStyleColor();
-    ImGui::Dummy(ImVec2(1, 12));
-    ImGui::Text(u8"已解锁 %d / %d 个成就", static_cast<int>(achievements_.size()),
-        static_cast<int>(AchievementDefinitions().size()));
-    ImGui::Dummy(ImVec2(1, 4));
-    const auto& definitions = AchievementDefinitions();
-    for (std::size_t index = 0; index < definitions.size(); ++index) {
-        const auto& definition = definitions[index];
-        const bool unlocked = achievements_.count(definition.id) != 0;
-        ImGui::PushStyleColor(ImGuiCol_ChildBg,
-            unlocked ? Rgb(26, 49, 55) : Rgb(22, 28, 44));
-        ImGui::BeginChild((std::string("Achievement") + definition.id).c_str(),
-            ImVec2(0, 92), ImGuiChildFlags_Borders);
-        ImGui::TextColored(unlocked ? Rgb(80, 214, 164) : Rgb(132, 141, 160),
-            "%s  %s", unlocked ? "[OK]" : "[--]", definition.name);
-        ImGui::TextDisabled("%s", definition.description);
-        ImGui::TextDisabled("%s", unlocked ? u8"已解锁" : u8"尚未解锁");
-        ImGui::EndChild();
-        ImGui::PopStyleColor();
-    }
-}
-
-void App::RenderSettings() {
-    ImGui::BeginChild("Preferences", ImVec2(0, 230), ImGuiChildFlags_Borders);
-    ImGui::TextUnformatted(u8"训练偏好");
-    ImGui::TextDisabled(u8"每日目标题数（10 - 200）");
-    ImGui::SetNextItemWidth(std::min(420.0f, ImGui::GetContentRegionAvail().x));
-    if (ImGui::SliderInt("##dailyGoal", &dailyGoal_, 10, 200)) {
-        database_.SetSetting("daily_goal", dailyGoal_);
-    }
-    ImGui::Text(u8"当前目标：每天 %d 题", dailyGoal_);
-    ImGui::Separator();
-    ImGui::TextUnformatted(u8"操作方式");
-    ImGui::BulletText(u8"数字键输入答案，Enter 提交，也可使用屏幕数字键盘。 ");
-    ImGui::BulletText(u8"F11 切换全屏；标准、生存与自适应训练支持暂停。 ");
-    ImGui::BulletText(u8"答题后自动进入下一题，也可点击“下一题”跳过反馈等待。 ");
-    ImGui::EndChild();
-    ImGui::Dummy(ImVec2(1, 12));
-    ImGui::BeginChild("DataInfo", ImVec2(0, 190), ImGuiChildFlags_Borders);
-    ImGui::TextUnformatted(u8"本地数据");
-    ImGui::TextDisabled(u8"所有训练数据仅保存在本机 SQLite 数据库中。 ");
-    ImGui::TextWrapped("%s", databasePath_.c_str());
-    ImGui::TextColored(Rgb(80, 214, 164), "%s", database_.IsOpen() ? u8"数据库连接正常" : u8"数据库未连接");
-    ImGui::TextDisabled("SDL3 · Dear ImGui · SQLite3 · C++17");
-    ImGui::EndChild();
-}
-
-void App::RenderToast() {
-    if (toast_.empty() || Clock::now() >= toastUntil_) return;
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - 22,
-        viewport->WorkPos.y + 22), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
-    ImGui::SetNextWindowBgAlpha(0.96f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, Rgb(42, 55, 75));
-    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration
-        | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing
-        | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoSavedSettings;
-    if (ImGui::Begin("Toast", nullptr, flags)) {
-        ImGui::SetWindowFontScale(1.0f);
-        ImGui::TextUnformatted(toast_.c_str());
-    }
-    ImGui::End();
-    ImGui::PopStyleColor();
 }
 
 } // namespace smm

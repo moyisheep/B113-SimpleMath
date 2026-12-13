@@ -1,12 +1,14 @@
 #pragma once
 
 #include "Database.h"
+#include "Effects.h"
+#include "Theme.h"
 #include "Training.h"
 
+#include <SDL3/SDL_events.h>
 #include <imgui.h>
 
 #include <chrono>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -15,89 +17,183 @@ struct SDL_Renderer;
 
 namespace smm {
 
+// Platform helpers shared by the entry point and the UI tests.
+float WindowDisplayScale(SDL_Window* window);
+void FitWindowToDisplay(SDL_Window* window, int desiredWidth, int desiredHeight,
+    int minimumWidth, int minimumHeight);
+
 class App {
 public:
     App() = default;
     ~App();
 
-    bool Initialize(SDL_Window* window, SDL_Renderer* renderer,
-        const std::string& databasePath, float displayScale);
+    bool Initialize(SDL_Window* window, const std::string& databasePath, float displayScale);
     void Shutdown();
+    // Returns true when the application consumed the event. Enter and Escape
+    // are handled here so they never reach the text field, which would make
+    // it drop focus for a frame and lose the first digit of the next answer.
+    bool HandleEvent(const SDL_Event& event);
     void Render();
 
-private:
-    using Clock = std::chrono::steady_clock;
-    using TimePoint = Clock::time_point;
+    bool LoadWindowSize(int& width, int& height);
+    void SaveWindowSize(int width, int height);
 
-    enum class Page {
-        Dashboard,
-        Session,
-        Summary,
-        Statistics,
-        Mistakes,
-        Achievements,
-        Settings
+private:
+    enum class Page { Practice, Statistics, History };
+
+    struct Layout {
+        float left = 0.0f;
+        float width = 0.0f;
+        float top = 0.0f;
+        float bottom = 0.0f;
     };
 
-    void LoadFonts(float displayScale);
-    void RefreshData();
-    void Navigate(Page page);
-    void StartSession(TrainingSettings settings);
-    void StartReview();
-    void SubmitCurrentAnswer();
-    void AdvanceAfterFeedback();
-    void FinishSession();
-    void EvaluateAchievements();
-    double SessionSeconds(TimePoint now) const;
+    struct HeroMetrics {
+        float expressionWidth = 0.0f;
+        float slotWidth = 0.0f;
+        float gap = 0.0f;
+        float padX = 0.0f;
+        float padY = 0.0f;
+        float rowWidth = 0.0f;
+    };
 
-    void RenderSidebar();
-    void RenderDashboard();
-    void RenderSession();
-    void RenderSummary();
-    void RenderStatistics();
-    void RenderMistakes();
-    void RenderAchievements();
+    static int InputCallback(ImGuiInputTextCallbackData* data);
+    int FilterInput(ImGuiInputTextCallbackData* data);
+
+    void RenderHeader(const Layout& layout);
+    void RenderPractice(const Layout& layout);
+    void RenderFooter(const Layout& layout);
+    void RenderStatistics(const Layout& layout);
+    void RenderHistory(const Layout& layout);
     void RenderSettings();
-    void RenderToast();
-    void ShowToast(const std::string& message, double seconds = 3.0);
+    void RenderToast(const Layout& layout);
+    HeroMetrics MeasureHero(const std::string& expression, const std::string& answer, float size) const;
+    std::vector<std::string> BuildAdvice() const;
+    int StreakDays() const;
+
+    void SubmitCurrentAnswer(bool autoJudged);
+    void ClearAnswer();
+    void SaveActiveSession();
+    void RetryPendingAttempts();
+    void RefreshStatistics();
+    void RefreshHistory();
+    void Navigate(Page page);
+    void SetOperation(Operation operation);
+    void SetDifficulty(int difficulty);
+    void SetAdaptive(bool enabled);
+    void SetAutoJudge(bool enabled);
+    void SetDark(bool enabled);
+    void ShowToast(const std::string& message, double seconds);
 
     SDL_Window* window_ = nullptr;
-    SDL_Renderer* renderer_ = nullptr;
     Database database_;
-    std::string databasePath_;
     Profile profile_;
     Statistics statistics_;
-    std::vector<Question> reviewQuestions_;
-    std::set<std::string> achievements_;
-
+    std::vector<AttemptRecord> history_;
     TrainingSettings configuration_;
-    TrainingSettings lastConfiguration_;
     TrainingSession session_;
-    SessionSummary lastSummary_;
-    bool sessionActive_ = false;
-    bool summaryValid_ = false;
-    bool levelUp_ = false;
-    int oldLevel_ = 1;
-    int newLevel_ = 1;
-    int dailyGoal_ = 30;
-    Page page_ = Page::Dashboard;
+    Page page_ = Page::Practice;
 
+    Palette palette_;
+    Fonts fonts_;
+    float uiScale_ = 1.0f;
+    bool dark_ = false;
+    bool autoJudge_ = true;
+
+    // Answer field. The question clock only runs while the practice page is
+    // visible, no popup is open and the window has focus.
     char answerBuffer_[32]{};
+    ImGuiID answerId_ = 0;
     bool focusAnswer_ = true;
-    bool awaitingNext_ = false;
-    AnswerResult feedback_;
-    TimePoint feedbackReadyAt_{};
-    TimePoint sessionStartedAt_{};
-    TimePoint questionStartedAt_{};
-    TimePoint pauseStartedAt_{};
+    bool enterRequested_ = false;
+    bool clearRequested_ = false;
+    bool wrongHeld_ = false;
+    std::string wrongSnapshot_;
+    double wrongClearAt_ = 0.0;
+    double ignoreDigitsUntil_ = 0.0;
+    double questionElapsed_ = 0.0;
+    double lastFrame_ = 0.0;
+    double now_ = 0.0;
+    float frameDelta_ = 0.0f;
+    double lastInputAt_ = 0.0;
     bool paused_ = false;
+    bool popupOpen_ = false;
+    bool closePopupRequested_ = false;
+    ImVec2 popupMin_{0.0f, 0.0f};
+    ImVec2 popupMax_{0.0f, 0.0f};
+    float hintAlpha_ = 1.0f;
 
-    ImFont* regularFont_ = nullptr;
-    ImFont* headingFont_ = nullptr;
-    ImFont* mathFont_ = nullptr;
+    // Persistence
+    long long attemptEventId_ = 0;
+    int savedAttempts_ = 0;
+    double sessionStartedAt_ = 0.0;
+    std::vector<Attempt> pendingAttempts_;
+    int todayBase_ = 0;
+    int streakBase_ = 0;
+    bool answeredTodayAtStart_ = false;
     std::string toast_;
-    TimePoint toastUntil_{};
+    double toastUntil_ = 0.0;
+
+    // Text effects. Times are seconds on the steady clock.
+    double questionShownAt_ = 0.0;
+    double swapAt_ = -10.0;
+    std::string swapExpression_;
+    std::string swapAnswer_;
+    double shakeAt_ = -10.0;
+    double correctFlashAt_ = -10.0;
+    double levelFlashAt_ = -10.0;
+    double streakPulseAt_ = -10.0;
+    float xpFractionShown_ = 0.0f;
+    FxLine feedback_;
+    FxLine praise_;
+    FxLine banner_;
+    FxLine bannerSub_;
+    AnswerResult lastResult_;
+
+    int historyOperation_ = 0;
+    int historyResult_ = 0;
+    int historyRange_ = 0;
     bool initialized_ = false;
+
+    // Last rendered geometry, used by the UI tests.
+    ImVec2 heroCenter_{0.0f, 0.0f};
+    ImVec2 slotMin_{0.0f, 0.0f};
+    ImVec2 slotMax_{0.0f, 0.0f};
+    float heroSize_ = 0.0f;
+    float caretX_ = 0.0f;
+    ImVec2 navCenter_[4]{};
+
+#ifdef SMM_UI_TEST
+public:
+    int TestAnswered() const { return session_.answered(); }
+    int TestCorrect() const { return session_.correct(); }
+    int TestStreak() const { return session_.streak(); }
+    int TestXp() const { return profile_.totalXp; }
+    int TestLevel() const { return GetLevelInfo(profile_.totalXp).level; }
+    int TestPending() const { return static_cast<int>(pendingAttempts_.size()); }
+    int TestHistoryCount() const { return static_cast<int>(history_.size()); }
+    const Question& TestQuestion() const { return session_.currentQuestion(); }
+    std::string TestAnswerBuffer() const { return answerBuffer_; }
+    bool TestWrongHeld() const { return wrongHeld_; }
+    bool TestPopupOpen() const { return popupOpen_; }
+    int TestPage() const { return static_cast<int>(page_); }
+    bool TestAutoJudge() const { return autoJudge_; }
+    bool TestDark() const { return dark_; }
+    bool TestFeedbackVisible() const { return feedback_.Visible(now_); }
+    bool TestPraiseVisible() const { return praise_.Visible(now_); }
+    bool TestBannerVisible() const { return banner_.Visible(now_); }
+    ImGuiID TestAnswerId() const { return answerId_; }
+    ImVec2 TestHeroCenter() const { return heroCenter_; }
+    ImVec2 TestSlotMin() const { return slotMin_; }
+    ImVec2 TestSlotMax() const { return slotMax_; }
+    float TestHeroSize() const { return heroSize_; }
+    float TestCaretX() const { return caretX_; }
+    ImVec2 TestNavCenter(int index) const { return navCenter_[index]; }
+    float TestScale() const { return uiScale_; }
+    void TestSetOperation(Operation operation) { SetOperation(operation); }
+    void TestSetAutoJudge(bool enabled) { SetAutoJudge(enabled); }
+    void TestSetDark(bool enabled) { SetDark(enabled); }
+#endif
 };
 
 } // namespace smm
