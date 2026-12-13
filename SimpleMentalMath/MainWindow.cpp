@@ -8,6 +8,8 @@ MainWindow::MainWindow(int x, int y, int width, int height, char* txt)
 	boxCtrl->label("35 + 24 = ?2 ");
 
 	inputCtrl = new Fl_Input(0, 100, width, 100);
+	inputCtrl->when(FL_ENTER);
+	inputCtrl->callback(OnInput, this);
 	outputCtrl = new Fl_Output(0, 200, width, 100, "35/64 correct");
 	end();
 	
@@ -15,10 +17,18 @@ MainWindow::MainWindow(int x, int y, int width, int height, char* txt)
 
 void MainWindow::setEquation(const char* equation)
 {
-
+	boxCtrl->label(equation);
 }
 
-char* MainWindow::getEquation()
+const char* MainWindow::getEquation()
 {
-	return nullptr;
+	return boxCtrl->label();
+}
+
+void MainWindow::OnInput(Fl_Widget* w, void* data)
+{
+	Fl_Input* inputCtrl = (Fl_Input*)w;
+	MainWindow* wnd = (MainWindow*)data;
+
+	wnd->outputCtrl->value(inputCtrl->value());
 }

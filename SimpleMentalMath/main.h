@@ -1,12 +1,15 @@
 #pragma once
 
+#include "SimpleMentalMathFrame.h"
+#include <wx/wxprec.h>
+
+#ifndef WX_PRECOMP
+#include <wx/wx.h>
+#endif
 
 
-
-#include <FL/Fl.H>
-
-#include "MainWindow.h"
-
-
-
-
+class MyApp : public wxApp
+{
+public:
+    virtual bool OnInit();
+};

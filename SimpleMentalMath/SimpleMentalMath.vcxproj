@@ -141,11 +141,15 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="main.cpp" />
-    <ClCompile Include="MainWindow.cpp" />
+    <ClCompile Include="PracticePanel.cpp" />
+    <ClCompile Include="SelectionPanel.cpp" />
+    <ClCompile Include="SimpleMentalMathFrame.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="main.h" />
-    <ClInclude Include="MainWindow.h" />
+    <ClInclude Include="PracticePanel.h" />
+    <ClInclude Include="SelectionPanel.h" />
+    <ClInclude Include="SimpleMentalMathFrame.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
