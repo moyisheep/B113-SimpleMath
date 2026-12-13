@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <random>
 
 namespace smm {
 namespace {
@@ -145,7 +146,9 @@ Language DetectSystemLanguage() {
 
 bool App::Initialize(SDL_Window* window, const std::string& databasePath, float displayScale) {
     window_ = window;
-    if (!database_.Open(databasePath)) return false;
+    // Until the stored choice is known, names are made in the system language.
+    smm::SetLanguage(DetectSystemLanguage());
+    if (!database_.Open(databasePath, RandomName())) return false;
 
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
@@ -160,41 +163,7 @@ bool App::Initialize(SDL_Window* window, const std::string& databasePath, float 
     ApplyTheme(palette_, uiScale_);
     fonts_.Load(uiScale_);
 
-    profile_ = database_.LoadProfile();
-    statistics_ = database_.LoadStatistics();
-    advice_ = BuildAdvice();
-    todayBase_ = statistics_.todayAnswered;
-    totalDaysBase_ = statistics_.totalDays;
-    configuration_.mode = database_.GetSetting("adaptive", 1) == 0
-        ? TrainingMode::Fixed : TrainingMode::Continuous;
-    // An "operation" saved by an earlier version is the arithmetic topic.
-    const bool hasSubject = database_.GetSetting("subject", -1) >= 0;
-    configuration_.subject = static_cast<Subject>(std::clamp(
-        database_.GetSetting("subject", 0), 0, kSubjectCount));
-    configuration_.topic = hasSubject ? database_.GetSetting("topic", 0)
-        : std::clamp(database_.GetSetting("operation", 0), 0, kOperationCount);
-    if (configuration_.topic >= 1 && configuration_.topic <= kOperationCount) {
-        configuration_.subject = Subject::Arithmetic;
-    } else if (FindTopic(configuration_.topic) == nullptr) {
-        configuration_.topic = 0;
-    }
-    configuration_.difficulty = std::clamp(database_.GetSetting("difficulty", 1), 1, kMaxDifficulty);
-    configuration_.digits = std::clamp(database_.GetSetting("digits", 0), 0, kMaxDigits);
-    autoJudge_ = database_.GetSetting("auto_judge", 1) != 0;
-
-    session_.Start(configuration_);
-    // What the player is good at in each subject is remembered between runs.
-    for (int index = 1; index <= kSubjectCount; ++index) {
-        const int stored = database_.GetSetting("skill." + std::to_string(index), -1);
-        if (stored >= 0) session_.SetSkill(static_cast<Subject>(index), stored / 100.0);
-    }
-    // Questions missed last time come back quietly, a few questions apart.
-    replayEnabled_ = database_.GetSetting("replay", 1) != 0;
-    session_.EnableReplay(replayEnabled_);
-    if (replayEnabled_) session_.SeedReplay(database_.LoadReviewQuestions(10));
-    attemptEventId_ = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
-    if (!database_.BeginSession(configuration_)) {
+    if (!LoadAccount()) {
         database_.Close();
         return false;
     }
@@ -209,18 +178,99 @@ bool App::Initialize(SDL_Window* window, const std::string& databasePath, float 
     return true;
 }
 
+// A name for an account nobody has named yet.
+std::string App::RandomName() const {
+    static const char* const chinese[] = {
+        u8"闪电", u8"微风", u8"青松", u8"海浪", u8"星辰", u8"晨光", u8"流云", u8"飞鸟"
+    };
+    static const char* const english[] = {
+        "Swift", "Breeze", "Pine", "Wave", "Star", "Dawn", "Cloud", "Finch"
+    };
+    std::random_device device;
+    std::mt19937 random(device());
+    const int word = static_cast<int>(random() % 8);
+    const int number = 1000 + static_cast<int>(random() % 9000);
+    const std::string text = GetLanguage() == Language::Chinese ? chinese[word] : english[word];
+    return text + " " + std::to_string(number);
+}
+
+// Everything that belongs to the account in use: experience, history, what
+// it was practising and what it is good at.
+bool App::LoadAccount() {
+    profile_ = database_.LoadProfile();
+    statistics_ = database_.LoadStatistics();
+    advice_ = BuildAdvice();
+    todayBase_ = statistics_.todayAnswered;
+    totalDaysBase_ = statistics_.totalDays;
+    configuration_.mode = database_.GetProfileSetting("adaptive", 1) == 0
+        ? TrainingMode::Fixed : TrainingMode::Continuous;
+    // An "operation" saved by an earlier version is the arithmetic topic.
+    const bool hasSubject = database_.GetProfileSetting("subject", -1) >= 0;
+    configuration_.subject = static_cast<Subject>(std::clamp(
+        database_.GetProfileSetting("subject", 0), 0, kSubjectCount));
+    configuration_.topic = hasSubject ? database_.GetProfileSetting("topic", 0)
+        : std::clamp(database_.GetProfileSetting("operation", 0), 0, kOperationCount);
+    if (configuration_.topic >= 1 && configuration_.topic <= kOperationCount) {
+        configuration_.subject = Subject::Arithmetic;
+    } else if (FindTopic(configuration_.topic) == nullptr) {
+        configuration_.topic = 0;
+    }
+    configuration_.difficulty = std::clamp(database_.GetProfileSetting("difficulty", 1), 1, kMaxDifficulty);
+    configuration_.digits = std::clamp(database_.GetProfileSetting("digits", 0), 0, kMaxDigits);
+    autoJudge_ = database_.GetProfileSetting("auto_judge", 1) != 0;
+
+    session_.Start(configuration_);
+    // What the player is good at in each subject is remembered between runs.
+    for (int index = 1; index <= kSubjectCount; ++index) {
+        const int stored = database_.GetProfileSetting("skill." + std::to_string(index), -1);
+        if (stored >= 0) session_.SetSkill(static_cast<Subject>(index), stored / 100.0);
+    }
+    // Questions missed last time come back quietly, a few questions apart.
+    replayEnabled_ = database_.GetProfileSetting("replay", 1) != 0;
+    session_.EnableReplay(replayEnabled_);
+    if (replayEnabled_) session_.SeedReplay(database_.LoadReviewQuestions(10));
+
+    attemptEventId_ = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    return database_.BeginSession(configuration_);
+}
+
+// A name is all it takes to change accounts; a new name starts a new one.
+void App::SwitchAccount(const std::string& name) {
+    if (name.empty()) return;
+    RetryPendingAttempts();
+    SaveActiveSession();
+    if (database_.SwitchProfile(name) <= 0) return;
+    savedAttempts_ = 0;
+    pendingAttempts_.clear();
+    questionCacheValid_ = false;
+    wrongHeld_ = false;
+    swapExpression_.clear();
+    feedback_.Clear();
+    praise_.Clear();
+    banner_.Clear();
+    bannerSub_.Clear();
+    ClearAnswer();
+    focusAnswer_ = true;
+    LoadAccount();
+    sessionStartedAt_ = SteadySeconds();
+    questionElapsed_ = 0.0;
+    questionShownAt_ = SteadySeconds();
+    xpFractionShown_ = GetLevelInfo(profile_.totalXp).Fraction();
+}
+
 void App::Shutdown() {
     if (!initialized_) return;
     RetryPendingAttempts();
     SaveActiveSession();
-    database_.SetSetting("subject", static_cast<int>(configuration_.subject));
-    database_.SetSetting("topic", configuration_.topic);
-    database_.SetSetting("difficulty", configuration_.difficulty);
-    database_.SetSetting("adaptive", configuration_.mode == TrainingMode::Continuous ? 1 : 0);
-    database_.SetSetting("digits", configuration_.digits);
-    database_.SetSetting("auto_judge", autoJudge_ ? 1 : 0);
+    database_.SetProfileSetting("subject", static_cast<int>(configuration_.subject));
+    database_.SetProfileSetting("topic", configuration_.topic);
+    database_.SetProfileSetting("difficulty", configuration_.difficulty);
+    database_.SetProfileSetting("adaptive", configuration_.mode == TrainingMode::Continuous ? 1 : 0);
+    database_.SetProfileSetting("digits", configuration_.digits);
+    database_.SetProfileSetting("auto_judge", autoJudge_ ? 1 : 0);
     database_.SetSetting("dark", dark_ ? 1 : 0);
-    database_.SetSetting("replay", replayEnabled_ ? 1 : 0);
+    database_.SetProfileSetting("replay", replayEnabled_ ? 1 : 0);
     SaveSkills();
     database_.Close();
     initialized_ = false;
@@ -394,9 +444,16 @@ void App::RenderHeader(const Layout& layout) {
     const float levelX = brandRight + 26.0f * s;
     const float levelTop = brandTop + fonts_.heading->Ascent - fonts_.body->Ascent;
     DrawText(draw, fonts_.body, bodySize, ImVec2(levelX, levelTop), Rgba(palette_.accent), levelText);
-    DrawText(draw, fonts_.body, bodySize,
-        ImVec2(levelX + TextWidth(fonts_.body, bodySize, levelText) + 10.0f * s, levelTop),
+    const float titleX = levelX + TextWidth(fonts_.body, bodySize, levelText) + 10.0f * s;
+    DrawText(draw, fonts_.body, bodySize, ImVec2(titleX, levelTop),
         Rgba(palette_.inkSoft), EvolutionName(level.level));
+    // The account in use, small and quiet. Drawn with the name font, which
+    // carries every common Chinese character.
+    const std::string& account = database_.ActiveProfileName();
+    if (!account.empty()) {
+        const float nameX = titleX + TextWidth(fonts_.body, bodySize, EvolutionName(level.level)) + 14.0f * s;
+        draw->AddText(fonts_.name, bodySize, ImVec2(nameX, levelTop), Rgba(palette_.muted), account.c_str());
+    }
 
     // Navigation.
     // Read every frame: the language can change while the window is open.
@@ -488,8 +545,8 @@ void App::RenderSettings() {
 
     // Tabs: what to practise, and how the window looks.
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    const char* const tabLabels[2] = { Text(T_SettingsPractice), Text(T_SettingsDisplay) };
-    for (int index = 0; index < 2; ++index) {
+    const char* const tabLabels[3] = { Text(T_SettingsPractice), Text(T_SettingsAccount), Text(T_SettingsDisplay) };
+    for (int index = 0; index < 3; ++index) {
         if (index > 0) ImGui::SameLine(0.0f, 4.0f * s);
         const bool active = settingsTab_ == index;
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
@@ -622,6 +679,32 @@ void App::RenderSettings() {
         if (chip("replay", Text(T_On), replayEnabled_)) SetReplay(true);
         if (chip("replay", Text(T_Off), !replayEnabled_)) SetReplay(false);
         groupEnd();
+    } else if (settingsTab_ == 1) {
+        // Accounts: a name is all there is to it.
+        ImGui::PushFont(fonts_.name);
+        groupBegin(Text(T_Name));
+        ImGui::SetCursorPos(ImVec2(group.x, group.top));
+        ImGui::SetNextItemWidth(210.0f * s);
+        const bool entered = ImGui::InputText("##accountName", nameBuffer_, sizeof(nameBuffer_),
+            ImGuiInputTextFlags_EnterReturnsTrue);
+        group.x += 210.0f * s + gap;
+        if (chip("account", Text(T_Switch), false) || entered) SwitchAccount(nameBuffer_);
+        groupEnd();
+
+        groupBegin(Text(T_RecentAccounts));
+        for (const ProfileInfo& info : database_.ListProfiles(6)) {
+            const std::string label = info.name + "  Lv." + std::to_string(GetLevelInfo(info.totalXp).level);
+            if (chip("recent", label.c_str(), info.id == database_.ActiveProfile())) {
+                SwitchAccount(info.name);
+            }
+        }
+        groupEnd();
+        ImGui::PopFont();
+        char summary[160];
+        std::snprintf(summary, sizeof(summary), Text(T_AccountSummary), database_.ActiveProfileName().c_str(),
+            GetLevelInfo(profile_.totalXp).level, statistics_.totalAnswered);
+        ImGui::TextDisabled("%s", summary);
+        ImGui::TextDisabled("%s", Text(T_NameHint));
     } else {
         groupBegin(Text(T_Language));
         if (chip("language", Text(T_LanguageChinese), GetLanguage() == Language::Chinese)) {
@@ -1123,8 +1206,8 @@ void App::SetSubject(Subject subject, int topic) {
     configuration_.subject = subject;
     configuration_.topic = topic;
     session_.SetSubject(subject, topic);
-    database_.SetSetting("subject", static_cast<int>(subject));
-    database_.SetSetting("topic", topic);
+    database_.SetProfileSetting("subject", static_cast<int>(subject));
+    database_.SetProfileSetting("topic", topic);
 }
 
 void App::SetOperation(Operation operation) {
@@ -1134,7 +1217,7 @@ void App::SetOperation(Operation operation) {
 void App::SaveSkills() {
     for (int index = 1; index <= kSubjectCount; ++index) {
         const auto subject = static_cast<Subject>(index);
-        database_.SetSetting("skill." + std::to_string(index),
+        database_.SetProfileSetting("skill." + std::to_string(index),
             static_cast<int>(std::lround(session_.Skill(subject) * 100.0)));
     }
 }
@@ -1165,7 +1248,7 @@ void App::RestartSession() {
 void App::SetReplay(bool enabled) {
     replayEnabled_ = enabled;
     session_.EnableReplay(enabled);
-    database_.SetSetting("replay", enabled ? 1 : 0);
+    database_.SetProfileSetting("replay", enabled ? 1 : 0);
 }
 
 void App::SetDifficulty(int difficulty) {
@@ -1173,9 +1256,9 @@ void App::SetDifficulty(int difficulty) {
     configuration_.digits = 0;
     configuration_.mode = TrainingMode::Fixed;
     session_.SetDifficulty(configuration_.difficulty);
-    database_.SetSetting("difficulty", configuration_.difficulty);
-    database_.SetSetting("digits", 0);
-    database_.SetSetting("adaptive", 0);
+    database_.SetProfileSetting("difficulty", configuration_.difficulty);
+    database_.SetProfileSetting("digits", 0);
+    database_.SetProfileSetting("adaptive", 0);
 }
 
 void App::SetDigits(int digits) {
@@ -1183,9 +1266,9 @@ void App::SetDigits(int digits) {
     if (configuration_.digits > 0) configuration_.mode = TrainingMode::Fixed;
     session_.SetDigits(configuration_.digits);
     configuration_.difficulty = session_.settings().difficulty;
-    database_.SetSetting("digits", configuration_.digits);
-    database_.SetSetting("difficulty", configuration_.difficulty);
-    if (configuration_.digits > 0) database_.SetSetting("adaptive", 0);
+    database_.SetProfileSetting("digits", configuration_.digits);
+    database_.SetProfileSetting("difficulty", configuration_.difficulty);
+    if (configuration_.digits > 0) database_.SetProfileSetting("adaptive", 0);
 }
 
 void App::SetAdaptive(bool enabled) {
@@ -1196,13 +1279,13 @@ void App::SetAdaptive(bool enabled) {
     } else {
         session_.SetDifficulty(configuration_.difficulty);
     }
-    database_.SetSetting("digits", configuration_.digits);
-    database_.SetSetting("adaptive", enabled ? 1 : 0);
+    database_.SetProfileSetting("digits", configuration_.digits);
+    database_.SetProfileSetting("adaptive", enabled ? 1 : 0);
 }
 
 void App::SetAutoJudge(bool enabled) {
     autoJudge_ = enabled;
-    database_.SetSetting("auto_judge", enabled ? 1 : 0);
+    database_.SetProfileSetting("auto_judge", enabled ? 1 : 0);
 }
 
 void App::SetDark(bool enabled) {

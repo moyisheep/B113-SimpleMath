@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <sstream>
 #include <system_error>
@@ -90,6 +91,20 @@ int DayNumber(const std::string& date) {
     return era * 146097 + dayOfEra - 719468;
 }
 
+long long QueryInt64(sqlite3* database, const char* sql) {
+    Statement statement(database, sql);
+    if (!statement.Valid() || sqlite3_step(statement.get()) != SQLITE_ROW) return 0;
+    return sqlite3_column_int64(statement.get(), 0);
+}
+
+std::string Trim(const std::string& value) {
+    std::size_t first = 0;
+    std::size_t last = value.size();
+    while (first < last && (value[first] == ' ' || value[first] == '\t')) ++first;
+    while (last > first && (value[last - 1] == ' ' || value[last - 1] == '\t')) --last;
+    return value.substr(first, last - first);
+}
+
 int QueryInt(sqlite3* database, const char* sql) {
     Statement statement(database, sql);
     if (!statement.Valid() || sqlite3_step(statement.get()) != SQLITE_ROW) return 0;
@@ -140,7 +155,7 @@ bool Database::ExecuteIgnoreDuplicate(const char* sql) {
     return true;
 }
 
-bool Database::Open(const std::string& path) {
+bool Database::Open(const std::string& path, const std::string& defaultProfileName) {
     Close();
     if (sqlite3_open(path.c_str(), &database_) != SQLITE_OK) {
         lastError_ = database_ ? sqlite3_errmsg(database_) : Text(T_ErrorDatabase);
@@ -149,9 +164,110 @@ bool Database::Open(const std::string& path) {
     }
     sqlite3_busy_timeout(database_, 3000);
     if (!CreateSchema()) return false;
+
+    // The account of earlier versions gets a proper name on first run.
+    {
+        const std::string name = Trim(defaultProfileName);
+        if (!name.empty()) {
+            Statement rename(database_,
+                "UPDATE profiles SET name=? WHERE id=1 AND name='Player 1' "
+                "AND NOT EXISTS(SELECT 1 FROM profiles WHERE name=? COLLATE NOCASE);");
+            if (rename.Valid()) {
+                sqlite3_bind_text(rename.get(), 1, name.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(rename.get(), 2, name.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_step(rename.get());
+            }
+        }
+    }
+
+    // The account in use is the one from last time; failing that, the one
+    // that was practised most recently; failing that, a new one.
+    long long id = GetSetting("profile", 0);
+    if (id <= 0 || QueryInt64(database_,
+        ("SELECT COUNT(*) FROM profiles WHERE id=" + std::to_string(id) + ";").c_str()) == 0) {
+        id = QueryInt64(database_, "SELECT profile_id FROM attempts ORDER BY id DESC LIMIT 1;");
+    }
+    if (id <= 0) id = QueryInt64(database_, "SELECT id FROM profiles ORDER BY id LIMIT 1;");
+    if (id <= 0) {
+        std::string name = Trim(defaultProfileName);
+        if (name.empty()) name = "Player 1";
+        Statement create(database_, "INSERT INTO profiles(name) VALUES(?);");
+        if (!create.Valid()) return false;
+        sqlite3_bind_text(create.get(), 1, name.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(create.get()) != SQLITE_DONE) return false;
+        id = sqlite3_last_insert_rowid(database_);
+    }
+    if (!SwitchProfile(id)) return false;
+    profileCount_ = static_cast<int>(QueryInt(database_, "SELECT COUNT(*) FROM profiles;"));
     RepairSessions();
     activeSessionId_ = QueryInt(database_, "SELECT COALESCE(MAX(id),0) FROM sessions;");
     return true;
+}
+
+bool Database::SwitchProfile(long long id) {
+    if (!database_ || id <= 0) return false;
+    Statement statement(database_, "SELECT name FROM profiles WHERE id=?;");
+    if (!statement.Valid()) return false;
+    sqlite3_bind_int64(statement.get(), 1, id);
+    if (sqlite3_step(statement.get()) != SQLITE_ROW) return false;
+    const char* name = ColumnText(statement.get(), 0);
+    activeProfileId_ = id;
+    activeProfileName_ = name ? name : "";
+    profileCount_ = static_cast<int>(QueryInt(database_, "SELECT COUNT(*) FROM profiles;"));
+    SetSetting("profile", static_cast<int>(id));
+    return true;
+}
+
+long long Database::SwitchProfile(const std::string& rawName) {
+    if (!database_) return 0;
+    const std::string name = Trim(rawName);
+    if (name.empty()) return 0;
+    Statement find(database_, "SELECT id FROM profiles WHERE name=? COLLATE NOCASE;");
+    if (!find.Valid()) return 0;
+    sqlite3_bind_text(find.get(), 1, name.c_str(), -1, SQLITE_TRANSIENT);
+    long long id = 0;
+    if (sqlite3_step(find.get()) == SQLITE_ROW) {
+        id = sqlite3_column_int64(find.get(), 0);
+    } else {
+        Statement create(database_, "INSERT INTO profiles(name) VALUES(?);");
+        if (!create.Valid()) return 0;
+        sqlite3_bind_text(create.get(), 1, name.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(create.get()) != SQLITE_DONE) return 0;
+        id = sqlite3_last_insert_rowid(database_);
+    }
+    return SwitchProfile(id) ? id : 0;
+}
+
+std::vector<ProfileInfo> Database::ListProfiles(int limit) {
+    std::vector<ProfileInfo> profiles;
+    if (!database_) return profiles;
+    // Most recently practised first.
+    Statement statement(database_,
+        "SELECT p.id,p.name,p.total_xp,p.best_streak FROM profiles p ORDER BY "
+        "COALESCE((SELECT MAX(a.id) FROM attempts a WHERE a.profile_id=p.id),0) DESC,p.id DESC LIMIT ?;");
+    if (!statement.Valid()) return profiles;
+    sqlite3_bind_int(statement.get(), 1, std::max(1, std::min(50, limit)));
+    while (sqlite3_step(statement.get()) == SQLITE_ROW) {
+        ProfileInfo info;
+        info.id = sqlite3_column_int64(statement.get(), 0);
+        info.name = ColumnText(statement.get(), 1);
+        info.totalXp = sqlite3_column_int(statement.get(), 2);
+        info.bestStreak = sqlite3_column_int(statement.get(), 3);
+        profiles.push_back(std::move(info));
+    }
+    return profiles;
+}
+
+int Database::GetProfileSetting(const std::string& key, int fallback) {
+    const std::string scoped = "p" + std::to_string(activeProfileId_) + "." + key;
+    const int missing = std::numeric_limits<int>::min();
+    const int stored = GetSetting(scoped, missing);
+    if (stored != missing) return stored;
+    return GetSetting(key, fallback);
+}
+
+bool Database::SetProfileSetting(const std::string& key, int value) {
+    return SetSetting("p" + std::to_string(activeProfileId_) + "." + key, value);
 }
 
 bool Database::CreateSchema() {
@@ -165,6 +281,15 @@ bool Database::CreateSchema() {
         "best_streak INTEGER NOT NULL DEFAULT 0,"
         "created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));"
         "INSERT OR IGNORE INTO profile(id) VALUES(1);"
+        "CREATE TABLE IF NOT EXISTS profiles("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "name TEXT NOT NULL UNIQUE COLLATE NOCASE,"
+        "total_xp INTEGER NOT NULL DEFAULT 0,"
+        "best_streak INTEGER NOT NULL DEFAULT 0,"
+        "created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));"
+        // The single account of earlier versions becomes account number one.
+        "INSERT OR IGNORE INTO profiles(id,name,total_xp,best_streak,created_at) "
+        "SELECT id,'Player '||id,total_xp,best_streak,created_at FROM profile;"
         "CREATE TABLE IF NOT EXISTS sessions("
         "id INTEGER PRIMARY KEY AUTOINCREMENT,"
         "mode TEXT NOT NULL, operation TEXT NOT NULL, difficulty INTEGER NOT NULL,"
@@ -189,7 +314,9 @@ bool Database::CreateSchema() {
         || !ExecuteIgnoreDuplicate("ALTER TABLE attempts ADD COLUMN event_id INTEGER NOT NULL DEFAULT 0;")
         || !ExecuteIgnoreDuplicate("ALTER TABLE attempts ADD COLUMN digits INTEGER NOT NULL DEFAULT 0;")
         || !ExecuteIgnoreDuplicate("ALTER TABLE attempts ADD COLUMN subject INTEGER NOT NULL DEFAULT 1;")
-        || !ExecuteIgnoreDuplicate("ALTER TABLE attempts ADD COLUMN topic INTEGER NOT NULL DEFAULT 0;")) {
+        || !ExecuteIgnoreDuplicate("ALTER TABLE attempts ADD COLUMN topic INTEGER NOT NULL DEFAULT 0;")
+        || !ExecuteIgnoreDuplicate("ALTER TABLE attempts ADD COLUMN profile_id INTEGER NOT NULL DEFAULT 1;")
+        || !ExecuteIgnoreDuplicate("ALTER TABLE sessions ADD COLUMN profile_id INTEGER NOT NULL DEFAULT 1;")) {
         return false;
     }
     // Rows written before topics existed get theirs from the operation key.
@@ -206,7 +333,9 @@ bool Database::CreateSchema() {
         "ON attempts(operation,difficulty,digits,first_try,is_correct,id);"
         "CREATE INDEX IF NOT EXISTS idx_attempts_topic "
         "ON attempts(subject,topic,difficulty,first_try,is_correct,id);"
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_attempts_event ON attempts(event_id);");
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_attempts_event ON attempts(event_id);"
+        "CREATE INDEX IF NOT EXISTS idx_attempts_profile ON attempts(profile_id,id);"
+        "CREATE INDEX IF NOT EXISTS idx_sessions_profile ON sessions(profile_id,id);");
 }
 
 void Database::RepairSessions() {
@@ -227,7 +356,8 @@ void Database::RepairSessions() {
 
 Profile Database::LoadProfile() {
     Profile profile;
-    Statement statement(database_, "SELECT total_xp,best_streak FROM profile WHERE id=1;");
+    Statement statement(database_, "SELECT total_xp,best_streak FROM profiles WHERE id=?;");
+    if (statement.Valid()) sqlite3_bind_int64(statement.get(), 1, activeProfileId_);
     if (statement.Valid() && sqlite3_step(statement.get()) == SQLITE_ROW) {
         profile.totalXp = sqlite3_column_int(statement.get(), 0);
         profile.bestStreak = sqlite3_column_int(statement.get(), 1);
@@ -238,13 +368,14 @@ Profile Database::LoadProfile() {
 bool Database::BeginSession(const TrainingSettings& settings) {
     if (!database_) return false;
     Statement session(database_,
-        "INSERT INTO sessions(mode,operation,difficulty,duration_seconds,answered,correct,best_streak,xp_earned) "
-        "VALUES(?,?,?,0,0,0,0,0);");
+        "INSERT INTO sessions(profile_id,mode,operation,difficulty,duration_seconds,answered,correct,"
+        "best_streak,xp_earned) VALUES(?,?,?,?,0,0,0,0,0);");
     if (!session.Valid()) return false;
-    sqlite3_bind_text(session.get(), 1, ModeKey(settings.mode), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(session.get(), 2, settings.topic > 0 ? TopicKey(settings.topic)
+    sqlite3_bind_int64(session.get(), 1, activeProfileId_);
+    sqlite3_bind_text(session.get(), 2, ModeKey(settings.mode), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(session.get(), 3, settings.topic > 0 ? TopicKey(settings.topic)
         : SubjectKey(settings.subject), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(session.get(), 3, settings.difficulty);
+    sqlite3_bind_int(session.get(), 4, settings.difficulty);
     if (sqlite3_step(session.get()) != SQLITE_DONE) {
         lastError_ = sqlite3_errmsg(database_);
         return false;
@@ -261,7 +392,7 @@ bool Database::SaveAttempt(const Attempt& attempt, int xpDelta, int streak) {
         Statement item(database_,
             "INSERT INTO attempts(session_id,left_operand,right_operand,expression,operation,difficulty,digits,"
             "given_answer,correct_answer,is_correct,elapsed_seconds,xp_earned,first_try,retry_count,event_id,"
-            "subject,topic) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);");
+            "subject,topic,profile_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);");
         if (!item.Valid()) break;
         const std::string expression = attempt.question.Expression();
         sqlite3_bind_int64(item.get(), 1, activeSessionId_);
@@ -283,13 +414,15 @@ bool Database::SaveAttempt(const Attempt& attempt, int xpDelta, int streak) {
         sqlite3_bind_int64(item.get(), 15, attempt.eventId);
         sqlite3_bind_int(item.get(), 16, static_cast<int>(attempt.question.subject));
         sqlite3_bind_int(item.get(), 17, attempt.question.topic);
+        sqlite3_bind_int64(item.get(), 18, activeProfileId_);
         if (sqlite3_step(item.get()) != SQLITE_DONE) break;
 
         Statement profile(database_,
-            "UPDATE profile SET total_xp=MAX(0,total_xp+?),best_streak=MAX(best_streak,?) WHERE id=1;");
+            "UPDATE profiles SET total_xp=MAX(0,total_xp+?),best_streak=MAX(best_streak,?) WHERE id=?;");
         if (!profile.Valid()) break;
         sqlite3_bind_int(profile.get(), 1, xpDelta);
         sqlite3_bind_int(profile.get(), 2, std::max(0, streak));
+        sqlite3_bind_int64(profile.get(), 3, activeProfileId_);
         if (sqlite3_step(profile.get()) != SQLITE_DONE) break;
         success = Execute("COMMIT;");
     } while (false);
@@ -322,9 +455,10 @@ bool Database::SaveSession(const SessionSummary& summary, int newTotalXp) {
         if (!SaveAttempt(attempt, attempt.xpDelta, summary.bestStreak)) return false;
     }
     if (!FinishSession(summary)) return false;
-    Statement profile(database_, "UPDATE profile SET total_xp=? WHERE id=1;");
+    Statement profile(database_, "UPDATE profiles SET total_xp=? WHERE id=?;");
     if (!profile.Valid()) return false;
     sqlite3_bind_int(profile.get(), 1, std::max(0, newTotalXp));
+    sqlite3_bind_int64(profile.get(), 2, activeProfileId_);
     return sqlite3_step(profile.get()) == SQLITE_DONE;
 }
 
@@ -334,12 +468,13 @@ std::vector<AttemptRecord> Database::LoadRecentAttempts(int limit, int days) {
     Statement statement(database_,
         "SELECT created_at,left_operand,right_operand,correct_answer,operation,difficulty,digits,given_answer,"
         "is_correct,first_try,retry_count,elapsed_seconds,xp_earned,expression,subject,topic FROM attempts "
-        "WHERE (?=0 OR date(created_at)>=date('now','localtime',?)) ORDER BY id DESC LIMIT ?;");
+        "WHERE profile_id=? AND (?=0 OR date(created_at)>=date('now','localtime',?)) ORDER BY id DESC LIMIT ?;");
     if (!statement.Valid()) return records;
-    sqlite3_bind_int(statement.get(), 1, days);
+    sqlite3_bind_int64(statement.get(), 1, activeProfileId_);
+    sqlite3_bind_int(statement.get(), 2, days);
     const std::string since = "-" + std::to_string(std::max(0, days)) + " day";
-    sqlite3_bind_text(statement.get(), 2, since.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(statement.get(), 3, std::max(1, std::min(1000, limit)));
+    sqlite3_bind_text(statement.get(), 3, since.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(statement.get(), 4, std::max(1, std::min(1000, limit)));
     while (sqlite3_step(statement.get()) == SQLITE_ROW) {
         AttemptRecord record;
         record.createdAt = ColumnText(statement.get(), 0);
@@ -370,7 +505,8 @@ bool Database::MedianSeconds(const std::string& filter, int recentLimit, double&
     samples = 0;
     if (!database_) return false;
     std::ostringstream sql;
-    sql << "WITH samples AS (SELECT elapsed_seconds AS x FROM attempts WHERE " << filter;
+    sql << "WITH samples AS (SELECT elapsed_seconds AS x FROM attempts WHERE profile_id="
+        << activeProfileId_ << " AND " << filter;
     if (recentLimit > 0) sql << " ORDER BY id DESC LIMIT " << recentLimit;
     sql << ") SELECT (SELECT COUNT(*) FROM samples),"
         << "(SELECT AVG(x) FROM (SELECT x FROM samples ORDER BY x"
@@ -390,7 +526,9 @@ Statistics Database::LoadStatistics() {
     {
         Statement totals(database_,
             "SELECT COUNT(*),COALESCE(SUM(is_correct),0),COALESCE(SUM(first_try),0),"
-            "COALESCE(SUM(CASE WHEN first_try=1 AND is_correct=1 THEN 1 ELSE 0 END),0) FROM attempts;");
+            "COALESCE(SUM(CASE WHEN first_try=1 AND is_correct=1 THEN 1 ELSE 0 END),0) "
+            "FROM attempts WHERE profile_id=?;");
+        if (totals.Valid()) sqlite3_bind_int64(totals.get(), 1, activeProfileId_);
         if (totals.Valid() && sqlite3_step(totals.get()) == SQLITE_ROW) {
             statistics.totalAnswered = sqlite3_column_int(totals.get(), 0);
             statistics.totalCorrect = sqlite3_column_int(totals.get(), 1);
@@ -398,12 +536,14 @@ Statistics Database::LoadStatistics() {
             statistics.firstTryCorrect = sqlite3_column_int(totals.get(), 3);
         }
     }
-    statistics.totalSessions = QueryInt(database_, "SELECT COUNT(*) FROM sessions;");
-    statistics.bestStreak = QueryInt(database_, "SELECT best_streak FROM profile WHERE id=1;");
+    const std::string mine = "profile_id=" + std::to_string(activeProfileId_);
+    statistics.totalSessions = QueryInt(database_, ("SELECT COUNT(*) FROM sessions WHERE " + mine + ";").c_str());
+    statistics.bestStreak = QueryInt(database_, ("SELECT best_streak FROM profiles WHERE id=" + mine + ";").c_str());
     statistics.todayAnswered = QueryInt(database_,
-        "SELECT COUNT(*) FROM attempts WHERE created_at>=date('now','localtime');");
+        ("SELECT COUNT(*) FROM attempts WHERE " + mine + " AND created_at>=date('now','localtime');").c_str());
     statistics.todayCorrect = QueryInt(database_,
-        "SELECT COALESCE(SUM(is_correct),0) FROM attempts WHERE created_at>=date('now','localtime');");
+        ("SELECT COALESCE(SUM(is_correct),0) FROM attempts WHERE " + mine
+            + " AND created_at>=date('now','localtime');").c_str());
 
     // Current speed: the most recent first-try correct answers. The window is
     // bounded, so opening this page costs the same after years of practice.
@@ -412,7 +552,8 @@ Statistics Database::LoadStatistics() {
     // Days with practice, and the longest run of them. A missed day costs
     // nothing: the total only ever grows.
     {
-        Statement dates(database_, "SELECT DISTINCT date(created_at) FROM attempts ORDER BY 1;");
+        Statement dates(database_,
+            ("SELECT DISTINCT date(created_at) FROM attempts WHERE " + mine + " ORDER BY 1;").c_str());
         int previous = 0;
         int run = 0;
         while (dates.Valid() && sqlite3_step(dates.get()) == SQLITE_ROW) {
@@ -443,7 +584,7 @@ Statistics Database::LoadStatistics() {
         Statement counts(database_,
             ("SELECT date(created_at),COUNT(*),COALESCE(SUM(first_try),0),"
              "COALESCE(SUM(CASE WHEN first_try=1 AND is_correct=1 THEN 1 ELSE 0 END),0),"
-             "COALESCE(SUM(xp_earned),0) FROM attempts WHERE created_at>=" + since
+             "COALESCE(SUM(xp_earned),0) FROM attempts WHERE " + mine + " AND created_at>=" + since
              + " GROUP BY date(created_at);").c_str());
         while (counts.Valid() && sqlite3_step(counts.get()) == SQLITE_ROW) {
             const std::string key = ColumnText(counts.get(), 0);
@@ -458,7 +599,7 @@ Statistics Database::LoadStatistics() {
         }
         std::map<std::string, std::vector<double>> times;
         Statement samples(database_,
-            ("SELECT date(created_at),elapsed_seconds FROM attempts WHERE created_at>=" + since
+            ("SELECT date(created_at),elapsed_seconds FROM attempts WHERE " + mine + " AND created_at>=" + since
              + " AND first_try=1 AND is_correct=1 ORDER BY id DESC LIMIT 5000;").c_str());
         while (samples.Valid() && sqlite3_step(samples.get()) == SQLITE_ROW) {
             times[ColumnText(samples.get(), 0)].push_back(sqlite3_column_double(samples.get(), 1));
@@ -473,8 +614,8 @@ Statistics Database::LoadStatistics() {
 
     {
         Statement recent(database_,
-            "SELECT id,started_at,mode,answered,correct,xp_earned,duration_seconds "
-            "FROM sessions WHERE answered>0 ORDER BY id DESC LIMIT 12;");
+            ("SELECT id,started_at,mode,answered,correct,xp_earned,duration_seconds "
+            "FROM sessions WHERE " + mine + " AND answered>0 ORDER BY id DESC LIMIT 12;").c_str());
         while (recent.Valid() && sqlite3_step(recent.get()) == SQLITE_ROW) {
             SessionRecord record;
             record.id = sqlite3_column_int64(recent.get(), 0);
@@ -504,9 +645,9 @@ Statistics Database::LoadStatistics() {
         };
         std::map<Key, TopicStat> groups;
         Statement counts(database_,
-            "SELECT subject,topic,difficulty,COUNT(*),COALESCE(SUM(first_try),0),"
+            ("SELECT subject,topic,difficulty,COUNT(*),COALESCE(SUM(first_try),0),"
             "COALESCE(SUM(CASE WHEN first_try=1 AND is_correct=1 THEN 1 ELSE 0 END),0) "
-            "FROM attempts GROUP BY subject,topic,difficulty;");
+            "FROM attempts WHERE " + mine + " GROUP BY subject,topic,difficulty;").c_str());
         while (counts.Valid() && sqlite3_step(counts.get()) == SQLITE_ROW) {
             Key key{ sqlite3_column_int(counts.get(), 0), sqlite3_column_int(counts.get(), 1),
                 sqlite3_column_int(counts.get(), 2) };
@@ -519,8 +660,8 @@ Statistics Database::LoadStatistics() {
             stat.firstTryCorrect = sqlite3_column_int(counts.get(), 5);
         }
         Statement times(database_,
-            "SELECT subject,topic,difficulty,elapsed_seconds FROM attempts "
-            "WHERE first_try=1 AND is_correct=1 ORDER BY id DESC LIMIT 40000;");
+            ("SELECT subject,topic,difficulty,elapsed_seconds FROM attempts WHERE " + mine
+             + " AND first_try=1 AND is_correct=1 ORDER BY id DESC LIMIT 40000;").c_str());
         std::map<Key, std::vector<double>> history;
         std::map<Key, std::vector<double>> recent;
         while (times.Valid() && sqlite3_step(times.get()) == SQLITE_ROW) {
@@ -556,9 +697,10 @@ std::vector<Question> Database::LoadReviewQuestions(int limit) {
     if (!database_) return questions;
     Statement statement(database_,
         "SELECT expression,subject,topic,operation,difficulty,correct_answer,left_operand,right_operand "
-        "FROM attempts WHERE is_correct=0 GROUP BY expression ORDER BY MAX(id) DESC LIMIT ?;");
+        "FROM attempts WHERE profile_id=? AND is_correct=0 GROUP BY expression ORDER BY MAX(id) DESC LIMIT ?;");
     if (!statement.Valid()) return questions;
-    sqlite3_bind_int(statement.get(), 1, std::max(1, std::min(100, limit)));
+    sqlite3_bind_int64(statement.get(), 1, activeProfileId_);
+    sqlite3_bind_int(statement.get(), 2, std::max(1, std::min(100, limit)));
     while (sqlite3_step(statement.get()) == SQLITE_ROW) {
         Question question;
         question.subject = static_cast<Subject>(sqlite3_column_int(statement.get(), 1));

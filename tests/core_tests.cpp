@@ -426,6 +426,66 @@ void TestReplay() {
     Check(seen == 0, "关闭错题回练后不应回练");
 }
 
+// Accounts are nothing but a name; experience and history stay apart.
+void TestAccounts() {
+    const auto directory = std::filesystem::current_path() / "core-test";
+    std::filesystem::create_directories(directory);
+    const auto path = directory / "simple_math_account_tests.db";
+    const auto wal = std::filesystem::path(path.string() + "-wal");
+    const auto shm = std::filesystem::path(path.string() + "-shm");
+    std::filesystem::remove(path);
+    std::filesystem::remove(wal);
+    std::filesystem::remove(shm);
+    {
+        smm::Database database;
+        Check(database.Open(path.string(), u8"闪电 4821"), "账号测试数据库应能创建");
+        Check(database.ActiveProfileName() == u8"闪电 4821", "第一个账号应使用给定名字");
+        const long long first = database.ActiveProfile();
+        smm::TrainingSettings settings;
+        Check(database.BeginSession(settings), "账号测试训练应能创建");
+        smm::Attempt attempt;
+        attempt.eventId = 1;
+        attempt.question = MakeQuestion(1, 2, 3, 1, 1, smm::Operation::Addition);
+        attempt.correct = true;
+        attempt.firstTry = true;
+        attempt.elapsedSeconds = 2.0;
+        attempt.xpDelta = 50;
+        Check(database.SaveAttempt(attempt, 50, 1), "账号一记录应能保存");
+
+        const long long second = database.SwitchProfile("Ming");
+        Check(second > 0 && second != first, "新名字应新建账号");
+        Check(database.ActiveProfileName() == "Ming", "应切换到新账号");
+        Check(database.LoadProfile().totalXp == 0, "新账号经验应为零");
+        Check(database.LoadStatistics().totalAnswered == 0, "新账号不应看到别人的记录");
+        Check(database.SwitchProfile("  Ming ") == second, "名字前后空格不算新账号");
+        Check(database.SwitchProfile("MING") == second, "名字不区分大小写");
+        Check(database.SwitchProfile("") == 0, "空名字不应切换");
+        Check(database.ListProfiles().size() == 2, "应列出两个账号");
+
+        Check(database.SwitchProfile(first), "应能切回账号一");
+        Check(database.LoadProfile().totalXp == 50, "账号一经验应保留");
+        Check(database.LoadStatistics().totalAnswered == 1, "账号一记录应保留");
+        // Settings belong to the account, and fall back to the old global value.
+        Check(database.GetSetting("digits", 0) == 0, "准备全局设置");
+        Check(database.SetSetting("digits", 3), "全局设置应能保存");
+        Check(database.GetProfileSetting("digits", 0) == 3, "账号应沿用旧版本的全局设置");
+        Check(database.SetProfileSetting("digits", 5), "账号设置应能保存");
+        Check(database.SwitchProfile(second) && database.GetProfileSetting("digits", 0) == 3,
+            "别的账号应有自己独立的设置");
+        Check(database.SwitchProfile(first) && database.GetProfileSetting("digits", 0) == 5,
+            "切回后账号设置应保留");
+    }
+    {
+        smm::Database database;
+        Check(database.Open(path.string()), "账号数据库应能重新打开");
+        Check(database.ActiveProfileName() == u8"闪电 4821", "重开后应沿用上次的账号");
+        Check(database.LoadProfile().totalXp == 50, "重开后经验应保留");
+    }
+    std::filesystem::remove(path);
+    std::filesystem::remove(wal);
+    std::filesystem::remove(shm);
+}
+
 void TestDatabase() {
     const auto directory = std::filesystem::current_path() / "core-test";
     std::filesystem::create_directories(directory);
@@ -769,6 +829,7 @@ int main(int argc, char** argv) {
     TestRetryAndContinuous();
     TestMixedSubjects();
     TestReplay();
+    TestAccounts();
     TestDatabase();
     TestTopicStorage();
     TestDecimalStorage();

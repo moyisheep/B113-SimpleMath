@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -623,6 +624,21 @@ void RunChecks(Harness& h) {
     Check(app.TestLanguage() == smm::Language::Chinese, "the language must switch back to Chinese");
 
     // Smallest supported window.
+    // Accounts: a name is all it takes, and experience stays with its account.
+    const std::string firstAccount = app.TestAccountName();
+    Check(!firstAccount.empty(), "an account must have a name");
+    const int xpBefore = app.TestXp();
+    app.TestSwitchAccount(u8"测试账号");
+    h.Frames(3);
+    Check(app.TestAccountName() == u8"测试账号", "a new name must create a new account");
+    Check(app.TestXp() == 0 && app.TestAccountCount() == 2, "a new account starts without experience");
+    h.Shot("15-account");
+    app.TestSwitchAccount(firstAccount);
+    h.Frames(3);
+    Check(app.TestAccountName() == firstAccount && app.TestXp() == xpBefore,
+        "switching back must restore the account and its experience");
+
+    // Smallest supported window.
     h.Wait(0.4);
     SDL_SetWindowSize(h.window, static_cast<int>(720 * h.scale), static_cast<int>(560 * h.scale));
     h.Wait(0.3);
@@ -640,7 +656,7 @@ void RunChecks(Harness& h) {
 
 } // namespace
 
-int main() {
+static int RunTests() {
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         std::cerr << SDL_GetError() << '\n';
         return 1;
@@ -747,4 +763,17 @@ int main() {
     std::cout << "UI checks passed: open and type, automatic next question, retry, effects, "
         "pages, small window and restart.\n";
     return result;
+}
+
+// A failure that leaves no message is hard to place; this names an exception.
+int main() {
+    try {
+        return RunTests();
+    } catch (const std::exception& error) {
+        std::cerr << "uncaught exception: " << error.what() << std::endl;
+        return 2;
+    } catch (...) {
+        std::cerr << "uncaught exception of unknown type" << std::endl;
+        return 2;
+    }
 }

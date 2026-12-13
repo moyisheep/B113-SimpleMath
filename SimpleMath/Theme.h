@@ -35,6 +35,7 @@ struct Fonts {
     ImFont* heading = nullptr; // 24, bold when available
     ImFont* display = nullptr; // 30, bold, numerals only (effects, level)
     ImFont* hero = nullptr;    // 72, bold, numerals and math symbols
+    ImFont* name = nullptr;    // 16, every common Chinese character: account names
     float scale = 1.0f;
 
     void Load(float displayScale);

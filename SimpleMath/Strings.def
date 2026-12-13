@@ -95,6 +95,12 @@ SMM_TEXT(T_SaveFailed, "Could not save yet; it will retry. Please keep the app o
 // Settings
 SMM_TEXT(T_SettingsPractice, "Practice", "练习")
 SMM_TEXT(T_SettingsDisplay, "Display", "显示")
+SMM_TEXT(T_SettingsAccount, "Account", "账号")
+SMM_TEXT(T_Name, "Name", "名字")
+SMM_TEXT(T_Switch, "Switch", "切换")
+SMM_TEXT(T_RecentAccounts, "Recent", "最近使用")
+SMM_TEXT(T_AccountSummary, "Now: %s · level %d · %d answers", "当前：%s · %d 级 · 累计 %d 题")
+SMM_TEXT(T_NameHint, "Type a name to switch; a new name starts a new account.", "输入名字即可切换账号，新名字会新建账号。")
 SMM_TEXT(T_Subject, "Subject", "学科")
 SMM_TEXT(T_Topic, "Topic", "题型")
 SMM_TEXT(T_Level, "Level", "难度")

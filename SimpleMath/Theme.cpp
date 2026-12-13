@@ -1,5 +1,6 @@
 #include "Theme.h"
 
+#include "NameGlyphs.h"
 #include "UiGlyphs.h"
 
 #include <algorithm>
@@ -182,6 +183,7 @@ void Fonts::Load(float displayScale) {
 
     static ImVector<ImWchar> textRanges;
     static ImVector<ImWchar> mathRanges;
+    static ImVector<ImWchar> nameRanges;
     if (textRanges.empty()) {
         ImFontGlyphRangesBuilder builder;
         builder.AddRanges(io.Fonts->GetGlyphRangesDefault());
@@ -190,6 +192,13 @@ void Fonts::Load(float displayScale) {
         builder.AddText(kUiGlyphs);
         builder.AddText(u8"×÷√²←→↑↓·%…—−");
         builder.BuildRanges(&textRanges);
+    }
+    if (nameRanges.empty()) {
+        ImFontGlyphRangesBuilder builder;
+        builder.AddRanges(io.Fonts->GetGlyphRangesDefault());
+        builder.AddText(kUiGlyphs);
+        builder.AddText(kNameGlyphs);
+        builder.BuildRanges(&nameRanges);
     }
     if (mathRanges.empty()) {
         ImFontGlyphRangesBuilder builder;
@@ -218,7 +227,10 @@ void Fonts::Load(float displayScale) {
     hero = withSymbols(AddFromPaths(io, kBoldPaths, boldCount, kHeroSize * scale, &mathRanges),
         kHeroSize * scale, &mathRanges);
 
+    name = withSymbols(AddFromPaths(io, kRegularPaths, regularCount, kBodySize * scale, &nameRanges),
+        kBodySize * scale, &nameRanges);
     if (!body) body = AddFallback(io, kBodySize * scale);
+    if (!name) name = body;
     if (!caption) caption = body;
     if (!heading) heading = body;
     if (!display) display = heading;

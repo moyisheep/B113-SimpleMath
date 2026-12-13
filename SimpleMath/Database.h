@@ -14,6 +14,13 @@ struct Profile {
     int bestStreak = 0;
 };
 
+struct ProfileInfo {
+    long long id = 0;
+    std::string name;
+    int totalXp = 0;
+    int bestStreak = 0;
+};
+
 struct DailyStat {
     std::string day;              // MM-DD
     int answered = 0;             // submissions
@@ -86,7 +93,8 @@ public:
     Database(const Database&) = delete;
     Database& operator=(const Database&) = delete;
 
-    bool Open(const std::string& path);
+    // `defaultProfileName` names the first account when the database is new.
+    bool Open(const std::string& path, const std::string& defaultProfileName = "");
     void Close();
     bool IsOpen() const { return database_ != nullptr; }
     const std::string& LastError() const { return lastError_; }
@@ -102,6 +110,22 @@ public:
 
     int GetSetting(const std::string& key, int fallback);
     bool SetSetting(const std::string& key, int value);
+    // Settings that belong to the account in use. A value saved by an older
+    // version, before accounts existed, is used until the account saves its own.
+    int GetProfileSetting(const std::string& key, int fallback);
+    bool SetProfileSetting(const std::string& key, int value);
+
+    // Accounts. Everything that is practised, earned or remembered belongs to
+    // the active one; switching is nothing more than a name.
+    long long ActiveProfile() const { return activeProfileId_; }
+    const std::string& ActiveProfileName() const { return activeProfileName_; }
+    // Switches to the account with this name and creates it when it is new.
+    // Returns its id, or 0 when the name is empty.
+    long long SwitchProfile(const std::string& name);
+    bool SwitchProfile(long long id);
+    std::vector<ProfileInfo> ListProfiles(int limit = 8);
+    // Number of accounts, for a const view of the database.
+    int ProfileCount() const { return profileCount_; }
 
 private:
     bool Execute(const char* sql);
@@ -114,6 +138,9 @@ private:
 
     sqlite3* database_ = nullptr;
     long long activeSessionId_ = 0;
+    long long activeProfileId_ = 0;
+    std::string activeProfileName_;
+    int profileCount_ = 0;
     std::string lastError_;
 };
 

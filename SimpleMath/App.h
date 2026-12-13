@@ -84,6 +84,9 @@ private:
     void RefreshStatistics();
     void RefreshHistory();
     void Navigate(Page page);
+    bool LoadAccount();
+    void SwitchAccount(const std::string& name);
+    std::string RandomName() const;
     void RestartSession();
     void SetSubject(Subject subject, int topic);
     void SetOperation(Operation operation);
@@ -114,6 +117,7 @@ private:
     bool autoJudge_ = true;
     bool replayEnabled_ = true;
     int settingsTab_ = 0;
+    char nameBuffer_[64]{};
 
     // Answer field. The question clock only runs while the practice page is
     // visible, no popup is open and the window has focus.
@@ -203,6 +207,9 @@ public:
     std::string TestAnswerBuffer() const { return answerBuffer_; }
     bool TestWrongHeld() const { return wrongHeld_; }
     bool TestPopupOpen() const { return popupOpen_; }
+    std::string TestAccountName() const { return database_.ActiveProfileName(); }
+    int TestAccountCount() const { return database_.ProfileCount(); }
+    void TestSwitchAccount(const std::string& name) { SwitchAccount(name); }
     bool TestReplay() const { return session_.IsReplay(); }
     int TestPage() const { return static_cast<int>(page_); }
     bool TestAutoJudge() const { return autoJudge_; }
