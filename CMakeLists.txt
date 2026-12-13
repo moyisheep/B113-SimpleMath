@@ -13,6 +13,8 @@ find_package(unofficial-sqlite3 CONFIG REQUIRED)
 add_library(simplemath_core STATIC
     SimpleMath/Training.cpp
     SimpleMath/Training.h
+    SimpleMath/Topics.cpp
+    SimpleMath/Topics.h
     SimpleMath/Database.cpp
     SimpleMath/Database.h
     SimpleMath/Strings.cpp

@@ -1,13 +1,17 @@
 #pragma once
 
+#include "Topics.h"
+
+#include <array>
 #include <cstddef>
+#include <deque>
 #include <random>
 #include <string>
 #include <vector>
 
 namespace smm {
 
-constexpr int kMaxDifficulty = 8;
+constexpr int kMaxDifficulty = 10;
 constexpr int kMaxDigits = 6;
 constexpr int kOperationCount = 9;             // concrete operations, from Addition to Circle
 constexpr double kAnswerTolerance = 0.01;      // accepted error for answers that are not whole numbers
@@ -36,7 +40,8 @@ enum class TrainingMode {
 };
 
 struct TrainingSettings {
-    Operation operation = Operation::Mixed;
+    Subject subject = Subject::Mixed;
+    int topic = 0;              // 0 = anything the subject offers; 1..9 arithmetic; 100+ a subject topic
     TrainingMode mode = TrainingMode::Practice;
     int difficulty = 1;
     int digits = 0; // 0 follows the difficulty ladder
@@ -45,6 +50,8 @@ struct TrainingSettings {
 };
 
 struct Question {
+    Subject subject = Subject::Arithmetic;
+    int topic = 0;          // 1..9 arithmetic operations, 100+ subject topics
     int left = 0;
     int right = 0;
     double answer = 0.0; // expected value
@@ -55,22 +62,33 @@ struct Question {
     Operation operation = Operation::Addition;
     std::vector<int> terms; // Sequence: operands in order
     std::string operators;  // Sequence: one symbol between terms ('+', '-', '*')
+    std::string prompt;     // subject topics: the whole expression, numbers and operators only
 
-    std::string Expression() const;
+    std::string Expression() const; // what is shown above the answer box
     std::string AnswerText() const; // "12", "3.5", "1.4142"
     std::string HintText() const;   // what the answer box is sized for: "12", "3.50"
+    const char* Title() const;      // "动能", "Kinetic energy"
 };
 
+// Accepted error for an answer that is not a whole number: one hundredth, or
+// half of that for answers below one so that small values stay meaningful.
+double AnswerTolerance(double answer);
 // True when `given` counts as a correct answer for the question.
 bool Accepts(const Question& question, double given);
+// Seconds within which a first-try answer counts as fast, and as steady.
+double FastLimit(const Question& question);
+double SteadyLimit(const Question& question);
 
 class QuestionGenerator {
 public:
     QuestionGenerator();
     explicit QuestionGenerator(unsigned int seed);
 
-    // digits = 0 picks the size from the difficulty ladder.
+    // Arithmetic. digits = 0 picks the size from the difficulty ladder.
     Question Generate(Operation operation, int difficulty, int digits = 0);
+    // One question of a subject; topic 0 lets the generator choose.
+    Question Generate(Subject subject, int topic, int difficulty, int digits = 0);
+    std::mt19937& random() { return random_; }
 
 private:
     std::mt19937 random_;
@@ -111,20 +129,29 @@ struct SessionSummary {
 class TrainingSession {
 public:
     void Start(const TrainingSettings& settings);
-    void StartReview(const std::vector<Question>& questions);
     AnswerResult SubmitAnswer(double answer, double elapsedSeconds);
     bool IsCorrect(double answer) const { return Accepts(currentQuestion_, answer); }
     void Advance();
+    void SetSubject(Subject subject, int topic);
     void SetOperation(Operation operation);
     void SetDifficulty(int difficulty);
     void SetDigits(int digits);
-    void SetDifficultyCap(int cap);
     void EnableAdaptive();
+    // Missed questions come back on their own: one that was wrong on the
+    // first try waits in a short queue and is asked again a few questions
+    // later. Nothing in the interface has to be pressed for it.
+    void EnableReplay(bool enabled);
+    void OfferReplay(const Question& question);
+    void SeedReplay(const std::vector<Question>& questions);
+    bool IsReplay() const { return currentIsReplay_; }
+    // Per-subject skill, from 1 to kMaxDifficulty. Smart difficulty moves it
+    // after every answer and uses it for the next question of that subject.
+    void SetSkill(Subject subject, double skill);
+    double Skill(Subject subject) const;
     void Finish();
 
     bool active() const { return active_; }
     bool finished() const { return finished_; }
-    bool isReview() const { return review_; }
     int answered() const { return answered_; }
     int correct() const { return correct_; }
     int streak() const { return streak_; }
@@ -141,18 +168,21 @@ public:
 
 private:
     void Reset(const TrainingSettings& settings);
+    void GenerateNext();
 
     QuestionGenerator generator_;
     TrainingSettings settings_;
     Question currentQuestion_;
-    std::vector<Question> reviewQuestions_;
     std::vector<Attempt> attempts_;
-    std::size_t reviewIndex_ = 0;
-    double adaptiveSkill_ = 1.0;
+    std::array<double, kSubjectCount + 1> skill_{};
+    std::deque<Question> replay_;
+    std::string previousPrompt_;
     int currentDifficulty_ = 1;
     int ladderDifficulty_ = 1; // last difficulty chosen on the ladder
     bool adaptiveBeforeDigits_ = false;
-    int difficultyCap_ = kMaxDifficulty;
+    bool replayEnabled_ = true;
+    bool currentIsReplay_ = false;
+    int sinceReplay_ = 100;
     int answered_ = 0;
     int correct_ = 0;
     int retries_ = 0;
@@ -163,7 +193,6 @@ private:
     int xpDelta_ = 0;
     bool active_ = false;
     bool finished_ = false;
-    bool review_ = false;
 };
 
 struct LevelInfo {
@@ -186,9 +215,6 @@ int LadderDigits(int difficulty);
 double CarryBias(int difficulty);
 int MaxDigits(Operation operation);
 int DifficultyForDigits(int digits);
-int RequiredLevelForDifficulty(int difficulty);
-bool IsDifficultyUnlocked(int difficulty, int level);
-int DifficultyCap(int level); // highest difficulty adaptive training may reach at this level
 const char* RankName(int level);
 const char* EvolutionName(int level);
 const char* OperationName(Operation operation);

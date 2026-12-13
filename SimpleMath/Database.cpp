@@ -39,6 +39,8 @@ Operation ParseOperation(const char* value) {
     if (key == "square") return Operation::Square;
     if (key == "square_root") return Operation::SquareRoot;
     if (key == "percentage") return Operation::Percentage;
+    if (key == "sequence") return Operation::Sequence;
+    if (key == "circle") return Operation::Circle;
     return Operation::Mixed;
 }
 
@@ -185,14 +187,25 @@ bool Database::CreateSchema() {
     if (!ExecuteIgnoreDuplicate("ALTER TABLE attempts ADD COLUMN first_try INTEGER NOT NULL DEFAULT 1;")
         || !ExecuteIgnoreDuplicate("ALTER TABLE attempts ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0;")
         || !ExecuteIgnoreDuplicate("ALTER TABLE attempts ADD COLUMN event_id INTEGER NOT NULL DEFAULT 0;")
-        || !ExecuteIgnoreDuplicate("ALTER TABLE attempts ADD COLUMN digits INTEGER NOT NULL DEFAULT 0;")) {
+        || !ExecuteIgnoreDuplicate("ALTER TABLE attempts ADD COLUMN digits INTEGER NOT NULL DEFAULT 0;")
+        || !ExecuteIgnoreDuplicate("ALTER TABLE attempts ADD COLUMN subject INTEGER NOT NULL DEFAULT 1;")
+        || !ExecuteIgnoreDuplicate("ALTER TABLE attempts ADD COLUMN topic INTEGER NOT NULL DEFAULT 0;")) {
         return false;
     }
+    // Rows written before topics existed get theirs from the operation key.
+    const bool backfilled = Execute("UPDATE attempts SET topic=CASE operation"
+        " WHEN 'addition' THEN 1 WHEN 'subtraction' THEN 2 WHEN 'multiplication' THEN 3"
+        " WHEN 'division' THEN 4 WHEN 'square' THEN 5 WHEN 'square_root' THEN 6"
+        " WHEN 'percentage' THEN 7 WHEN 'sequence' THEN 8 WHEN 'circle' THEN 9 ELSE 0 END"
+        " WHERE topic=0;");
+    if (!backfilled) return false;
     return Execute("UPDATE attempts SET event_id=id WHERE event_id=0;"
         "CREATE INDEX IF NOT EXISTS idx_attempts_skill ON attempts(operation,difficulty,is_correct,id);"
         "CREATE INDEX IF NOT EXISTS idx_attempts_first ON attempts(first_try,is_correct,id);"
         "CREATE INDEX IF NOT EXISTS idx_attempts_digits "
         "ON attempts(operation,difficulty,digits,first_try,is_correct,id);"
+        "CREATE INDEX IF NOT EXISTS idx_attempts_topic "
+        "ON attempts(subject,topic,difficulty,first_try,is_correct,id);"
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_attempts_event ON attempts(event_id);");
 }
 
@@ -229,7 +242,8 @@ bool Database::BeginSession(const TrainingSettings& settings) {
         "VALUES(?,?,?,0,0,0,0,0);");
     if (!session.Valid()) return false;
     sqlite3_bind_text(session.get(), 1, ModeKey(settings.mode), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(session.get(), 2, OperationKey(settings.operation), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(session.get(), 2, settings.topic > 0 ? TopicKey(settings.topic)
+        : SubjectKey(settings.subject), -1, SQLITE_TRANSIENT);
     sqlite3_bind_int(session.get(), 3, settings.difficulty);
     if (sqlite3_step(session.get()) != SQLITE_DONE) {
         lastError_ = sqlite3_errmsg(database_);
@@ -246,15 +260,17 @@ bool Database::SaveAttempt(const Attempt& attempt, int xpDelta, int streak) {
     do {
         Statement item(database_,
             "INSERT INTO attempts(session_id,left_operand,right_operand,expression,operation,difficulty,digits,"
-            "given_answer,correct_answer,is_correct,elapsed_seconds,xp_earned,first_try,retry_count,event_id) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);");
+            "given_answer,correct_answer,is_correct,elapsed_seconds,xp_earned,first_try,retry_count,event_id,"
+            "subject,topic) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);");
         if (!item.Valid()) break;
         const std::string expression = attempt.question.Expression();
         sqlite3_bind_int64(item.get(), 1, activeSessionId_);
         sqlite3_bind_int(item.get(), 2, attempt.question.left);
         sqlite3_bind_int(item.get(), 3, attempt.question.right);
         sqlite3_bind_text(item.get(), 4, expression.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(item.get(), 5, OperationKey(attempt.question.operation), -1, SQLITE_TRANSIENT);
+        const bool arithmetic = attempt.question.topic >= 1 && attempt.question.topic <= kOperationCount;
+        sqlite3_bind_text(item.get(), 5, arithmetic ? OperationKey(attempt.question.operation) : "topic",
+            -1, SQLITE_TRANSIENT);
         sqlite3_bind_int(item.get(), 6, attempt.question.difficulty);
         sqlite3_bind_int(item.get(), 7, attempt.question.digits);
         sqlite3_bind_double(item.get(), 8, attempt.givenAnswer);
@@ -265,6 +281,8 @@ bool Database::SaveAttempt(const Attempt& attempt, int xpDelta, int streak) {
         sqlite3_bind_int(item.get(), 13, attempt.firstTry ? 1 : 0);
         sqlite3_bind_int(item.get(), 14, attempt.retryCount);
         sqlite3_bind_int64(item.get(), 15, attempt.eventId);
+        sqlite3_bind_int(item.get(), 16, static_cast<int>(attempt.question.subject));
+        sqlite3_bind_int(item.get(), 17, attempt.question.topic);
         if (sqlite3_step(item.get()) != SQLITE_DONE) break;
 
         Statement profile(database_,
@@ -315,7 +333,7 @@ std::vector<AttemptRecord> Database::LoadRecentAttempts(int limit, int days) {
     if (!database_) return records;
     Statement statement(database_,
         "SELECT created_at,left_operand,right_operand,correct_answer,operation,difficulty,digits,given_answer,"
-        "is_correct,first_try,retry_count,elapsed_seconds,xp_earned,expression FROM attempts "
+        "is_correct,first_try,retry_count,elapsed_seconds,xp_earned,expression,subject,topic FROM attempts "
         "WHERE (?=0 OR date(created_at)>=date('now','localtime',?)) ORDER BY id DESC LIMIT ?;");
     if (!statement.Valid()) return records;
     sqlite3_bind_int(statement.get(), 1, days);
@@ -339,6 +357,9 @@ std::vector<AttemptRecord> Database::LoadRecentAttempts(int limit, int days) {
         record.elapsedSeconds = sqlite3_column_double(statement.get(), 11);
         record.xpEarned = sqlite3_column_int(statement.get(), 12);
         record.storedExpression = ColumnText(statement.get(), 13);
+        record.question.subject = static_cast<Subject>(sqlite3_column_int(statement.get(), 14));
+        record.question.topic = sqlite3_column_int(statement.get(), 15);
+        if (record.question.topic >= 100) record.question.prompt = record.storedExpression;
         records.push_back(std::move(record));
     }
     return records;
@@ -388,28 +409,20 @@ Statistics Database::LoadStatistics() {
     // bounded, so opening this page costs the same after years of practice.
     MedianSeconds("first_try=1 AND is_correct=1", 2000, statistics.averageSeconds, statistics.medianSamples);
 
-    // Consecutive practice days, from the newest dates in the index.
+    // Days with practice, and the longest run of them. A missed day costs
+    // nothing: the total only ever grows.
     {
-        const std::string today = QueryText(database_, "SELECT date('now','localtime');");
-        Statement dates(database_,
-            "SELECT date(created_at) FROM attempts ORDER BY created_at DESC LIMIT 200000;");
-        std::string previous;
-        int streak = 0;
-        int expected = 0; // day number the next row must match, 0 = not started
+        Statement dates(database_, "SELECT DISTINCT date(created_at) FROM attempts ORDER BY 1;");
+        int previous = 0;
+        int run = 0;
         while (dates.Valid() && sqlite3_step(dates.get()) == SQLITE_ROW) {
-            const std::string day = ColumnText(dates.get(), 0);
-            if (day == previous) continue;
-            previous = day;
-            const int number = DayNumber(day);
-            if (expected == 0) {
-                if (number == DayNumber(today) || number == DayNumber(today) - 1) expected = number;
-                else break;
-            }
-            if (number != expected) break;
-            ++streak;
-            --expected;
+            const int number = DayNumber(ColumnText(dates.get(), 0));
+            if (number < 0) continue;
+            run = (previous != 0 && number == previous + 1) ? run + 1 : 1;
+            previous = number;
+            ++statistics.totalDays;
+            statistics.longestStreak = std::max(statistics.longestStreak, run);
         }
-        statistics.dailyStreak = streak;
     }
 
     // Last seven days: one range scan for the counts, one bounded scan for the times.
@@ -475,37 +488,66 @@ Statistics Database::LoadStatistics() {
         }
     }
 
-    // Speed by operation, digit count and difficulty. Only first submissions
-    // that were correct count; retries and wrong answers never do.
+    // Speed by subject, topic and difficulty. Only first submissions that were
+    // correct count; retries and wrong answers never do. One bounded scan
+    // reads the times, so the page costs the same after years of practice.
     {
-        Statement groups(database_,
-            "SELECT operation,difficulty,digits,COUNT(*),COALESCE(SUM(first_try),0),"
+        struct Key {
+            int subject;
+            int topic;
+            int difficulty;
+            bool operator<(const Key& other) const {
+                if (subject != other.subject) return subject < other.subject;
+                if (topic != other.topic) return topic < other.topic;
+                return difficulty < other.difficulty;
+            }
+        };
+        std::map<Key, TopicStat> groups;
+        Statement counts(database_,
+            "SELECT subject,topic,difficulty,COUNT(*),COALESCE(SUM(first_try),0),"
             "COALESCE(SUM(CASE WHEN first_try=1 AND is_correct=1 THEN 1 ELSE 0 END),0) "
-            "FROM attempts GROUP BY operation,difficulty,digits;");
-        while (groups.Valid() && sqlite3_step(groups.get()) == SQLITE_ROW) {
-            OperationStat stat;
-            stat.operation = ParseOperation(ColumnText(groups.get(), 0));
-            stat.difficulty = sqlite3_column_int(groups.get(), 1);
-            stat.digits = sqlite3_column_int(groups.get(), 2);
-            stat.answered = sqlite3_column_int(groups.get(), 3);
-            stat.firstTry = sqlite3_column_int(groups.get(), 4);
-            stat.firstTryCorrect = sqlite3_column_int(groups.get(), 5);
-            std::ostringstream filter;
-            filter << "operation='" << OperationKey(stat.operation) << "' AND difficulty=" << stat.difficulty
-                << " AND digits=" << stat.digits << " AND first_try=1 AND is_correct=1";
-            MedianSeconds(filter.str(), 1000, stat.medianSeconds, stat.samples);
-            MedianSeconds(filter.str(), 20, stat.recentMedianSeconds, stat.recentSamples);
+            "FROM attempts GROUP BY subject,topic,difficulty;");
+        while (counts.Valid() && sqlite3_step(counts.get()) == SQLITE_ROW) {
+            Key key{ sqlite3_column_int(counts.get(), 0), sqlite3_column_int(counts.get(), 1),
+                sqlite3_column_int(counts.get(), 2) };
+            TopicStat& stat = groups[key];
+            stat.subject = static_cast<Subject>(key.subject);
+            stat.topic = key.topic;
+            stat.difficulty = key.difficulty;
+            stat.answered = sqlite3_column_int(counts.get(), 3);
+            stat.firstTry = sqlite3_column_int(counts.get(), 4);
+            stat.firstTryCorrect = sqlite3_column_int(counts.get(), 5);
+        }
+        Statement times(database_,
+            "SELECT subject,topic,difficulty,elapsed_seconds FROM attempts "
+            "WHERE first_try=1 AND is_correct=1 ORDER BY id DESC LIMIT 40000;");
+        std::map<Key, std::vector<double>> history;
+        std::map<Key, std::vector<double>> recent;
+        while (times.Valid() && sqlite3_step(times.get()) == SQLITE_ROW) {
+            Key key{ sqlite3_column_int(times.get(), 0), sqlite3_column_int(times.get(), 1),
+                sqlite3_column_int(times.get(), 2) };
+            if (groups.find(key) == groups.end()) continue;
+            const double seconds = sqlite3_column_double(times.get(), 3);
+            std::vector<double>& all = history[key];
+            if (all.size() < 1000) all.push_back(seconds);
+            std::vector<double>& last = recent[key];
+            if (last.size() < 20) last.push_back(seconds);
+        }
+        for (auto& entry : groups) {
+            TopicStat& stat = entry.second;
+            const std::vector<double>& all = history[entry.first];
+            const std::vector<double>& last = recent[entry.first];
+            stat.samples = static_cast<int>(all.size());
+            stat.recentSamples = static_cast<int>(last.size());
+            std::vector<double> sorted = all;
+            stat.medianSeconds = Median(sorted);
+            std::vector<double> sortedRecent = last;
+            stat.recentMedianSeconds = Median(sortedRecent);
             stat.speedChange = stat.recentMedianSeconds > 0.0 && stat.medianSeconds > 0.0
                 ? (stat.recentMedianSeconds - stat.medianSeconds) / stat.medianSeconds : 0.0;
-            statistics.operations.push_back(std::move(stat));
+            statistics.topics.push_back(std::move(stat));
         }
     }
-    std::sort(statistics.operations.begin(), statistics.operations.end(),
-        [](const OperationStat& left, const OperationStat& right) {
-            if (left.operation != right.operation) return left.operation < right.operation;
-            if (left.digits != right.digits) return left.digits < right.digits;
-            return left.difficulty < right.difficulty;
-        });
     return statistics;
 }
 
@@ -513,17 +555,24 @@ std::vector<Question> Database::LoadReviewQuestions(int limit) {
     std::vector<Question> questions;
     if (!database_) return questions;
     Statement statement(database_,
-        "SELECT left_operand,right_operand,operation,difficulty,correct_answer FROM attempts "
-        "WHERE is_correct=0 GROUP BY left_operand,right_operand,operation ORDER BY MAX(id) DESC LIMIT ?;");
+        "SELECT expression,subject,topic,operation,difficulty,correct_answer,left_operand,right_operand "
+        "FROM attempts WHERE is_correct=0 GROUP BY expression ORDER BY MAX(id) DESC LIMIT ?;");
     if (!statement.Valid()) return questions;
     sqlite3_bind_int(statement.get(), 1, std::max(1, std::min(100, limit)));
     while (sqlite3_step(statement.get()) == SQLITE_ROW) {
         Question question;
-        question.left = sqlite3_column_int(statement.get(), 0);
-        question.right = sqlite3_column_int(statement.get(), 1);
-        question.operation = ParseOperation(ColumnText(statement.get(), 2));
-        question.difficulty = sqlite3_column_int(statement.get(), 3);
-        question.answer = sqlite3_column_int(statement.get(), 4);
+        question.subject = static_cast<Subject>(sqlite3_column_int(statement.get(), 1));
+        question.topic = sqlite3_column_int(statement.get(), 2);
+        question.operation = ParseOperation(ColumnText(statement.get(), 3));
+        question.difficulty = sqlite3_column_int(statement.get(), 4);
+        question.answer = sqlite3_column_double(statement.get(), 5);
+        question.exact = std::floor(question.answer) == question.answer;
+        question.left = sqlite3_column_int(statement.get(), 6);
+        question.right = sqlite3_column_int(statement.get(), 7);
+        const std::string expression = ColumnText(statement.get(), 0);
+        if (question.topic >= 100) {
+            question.prompt = expression; // subject topics are shown exactly as they were asked
+        }
         questions.push_back(question);
     }
     return questions;

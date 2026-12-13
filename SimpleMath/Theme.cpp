@@ -43,16 +43,30 @@ const char* const kBoldPaths[] = {
     "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"
 };
 
+// Faces with a wide range of symbols. The common CJK fonts miss a few
+// superscripts and subscripts (ten to the zero, the base of a binary number),
+// so every font gets one of these merged in as a fallback.
+const char* const kSymbolPaths[] = {
+    "C:/Windows/Fonts/seguisym.ttf",
+    "C:/Windows/Fonts/arialuni.ttf",
+    "/System/Library/Fonts/Apple Symbols.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf"
+};
+
 bool FileExists(const char* path) {
     std::error_code error;
     return std::filesystem::exists(path, error) && !error;
 }
 
+// With `merge` the face only fills the characters the previous font lacks.
 ImFont* AddFromPaths(ImGuiIO& io, const char* const* paths, std::size_t count, float size,
-    const ImVector<ImWchar>* ranges) {
+    const ImVector<ImWchar>* ranges, bool merge = false) {
     for (std::size_t index = 0; index < count; ++index) {
         if (!FileExists(paths[index])) continue;
-        if (ImFont* font = io.Fonts->AddFontFromFileTTF(paths[index], size, nullptr,
+        ImFontConfig config;
+        config.MergeMode = merge;
+        if (ImFont* font = io.Fonts->AddFontFromFileTTF(paths[index], size, &config,
             ranges ? ranges->Data : nullptr)) {
             return font;
         }
@@ -180,17 +194,29 @@ void Fonts::Load(float displayScale) {
     if (mathRanges.empty()) {
         ImFontGlyphRangesBuilder builder;
         builder.AddRanges(io.Fonts->GetGlyphRangesDefault());
-        builder.AddText(u8"×÷√²= ?%·−π");
+        // Superscripts and subscripts: powers of ten, binary and hexadecimal.
+        builder.AddText(u8"×÷√²= ?%·−π⁰¹²³⁴⁵⁶⁷⁸⁹⁻₀₁₂₃₄₅₆₇₈₉");
         builder.BuildRanges(&mathRanges);
     }
 
     const std::size_t regularCount = sizeof(kRegularPaths) / sizeof(kRegularPaths[0]);
     const std::size_t boldCount = sizeof(kBoldPaths) / sizeof(kBoldPaths[0]);
-    caption = AddFromPaths(io, kRegularPaths, regularCount, kCaptionSize * scale, &textRanges);
-    body = AddFromPaths(io, kRegularPaths, regularCount, kBodySize * scale, &textRanges);
-    heading = AddFromPaths(io, kBoldPaths, boldCount, kHeadingSize * scale, &textRanges);
-    display = AddFromPaths(io, kBoldPaths, boldCount, kDisplaySize * scale, &mathRanges);
-    hero = AddFromPaths(io, kBoldPaths, boldCount, kHeroSize * scale, &mathRanges);
+    const std::size_t symbolCount = sizeof(kSymbolPaths) / sizeof(kSymbolPaths[0]);
+    // Each face is followed by a symbol face that only fills what it lacks.
+    const auto withSymbols = [&](ImFont* font, float size, const ImVector<ImWchar>* ranges) {
+        if (font) AddFromPaths(io, kSymbolPaths, symbolCount, size, ranges, true);
+        return font;
+    };
+    caption = withSymbols(AddFromPaths(io, kRegularPaths, regularCount, kCaptionSize * scale, &textRanges),
+        kCaptionSize * scale, &textRanges);
+    body = withSymbols(AddFromPaths(io, kRegularPaths, regularCount, kBodySize * scale, &textRanges),
+        kBodySize * scale, &textRanges);
+    heading = withSymbols(AddFromPaths(io, kBoldPaths, boldCount, kHeadingSize * scale, &textRanges),
+        kHeadingSize * scale, &textRanges);
+    display = withSymbols(AddFromPaths(io, kBoldPaths, boldCount, kDisplaySize * scale, &mathRanges),
+        kDisplaySize * scale, &mathRanges);
+    hero = withSymbols(AddFromPaths(io, kBoldPaths, boldCount, kHeroSize * scale, &mathRanges),
+        kHeroSize * scale, &mathRanges);
 
     if (!body) body = AddFallback(io, kBodySize * scale);
     if (!caption) caption = body;

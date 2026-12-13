@@ -53,12 +53,10 @@ private:
     };
 
     struct HeroMetrics {
-        float expressionWidth = 0.0f;
-        float slotWidth = 0.0f;
-        float gap = 0.0f;
-        float padX = 0.0f;
+        float expressionWidth = 0.0f; // at the hero size
+        float slotWidth = 0.0f;       // answer box width, at the answer size
+        float padX = 0.0f;            // answer box padding, at the answer size
         float padY = 0.0f;
-        float rowWidth = 0.0f;
     };
 
     static int InputCallback(ImGuiInputTextCallbackData* data);
@@ -71,23 +69,29 @@ private:
     void RenderHistory(const Layout& layout);
     void RenderSettings();
     void RenderToast(const Layout& layout);
-    HeroMetrics MeasureHero(const std::string& expression, const std::string& answer, float size) const;
+    HeroMetrics MeasureHero(const std::string& expression, const std::string& answer) const;
+    std::string ContextLine(const Question& question) const;
     std::vector<std::string> BuildAdvice() const;
-    int StreakDays() const;
+    static std::string TopicLabel(Subject subject, int topic);
+    int ActiveDays() const;
 
     void SubmitCurrentAnswer(bool autoJudged);
     bool FullLengthReached(const Question& question, const char* text, double value) const;
     void ClearAnswer();
     void SaveActiveSession();
+    void SaveSkills();
     void RetryPendingAttempts();
     void RefreshStatistics();
     void RefreshHistory();
     void Navigate(Page page);
+    void RestartSession();
+    void SetSubject(Subject subject, int topic);
     void SetOperation(Operation operation);
     void SetDifficulty(int difficulty);
     void SetDigits(int digits);
     void SetAdaptive(bool enabled);
     void SetAutoJudge(bool enabled);
+    void SetReplay(bool enabled);
     void SetDark(bool enabled);
     void SetLanguage(Language language);
     void ShowToast(const std::string& message, double seconds);
@@ -108,6 +112,7 @@ private:
     float uiScale_ = 1.0f;
     bool dark_ = false;
     bool autoJudge_ = true;
+    bool replayEnabled_ = true;
     int settingsTab_ = 0;
 
     // Answer field. The question clock only runs while the practice page is
@@ -141,16 +146,16 @@ private:
     double sessionStartedAt_ = 0.0;
     std::vector<Attempt> pendingAttempts_;
     int todayBase_ = 0;
-    int streakBase_ = 0;
-    bool answeredTodayAtStart_ = false;
+    int totalDaysBase_ = 0;
     std::string toast_;
     double toastUntil_ = 0.0;
 
     // Row strings and measurements, rebuilt only when the question changes.
     bool questionCacheValid_ = false;
-    Question cachedQuestion_;
+    Language cachedLanguage_ = Language::English;
     std::string cachedExpression_;
     std::string cachedAnswer_;
+    std::string cachedContext_;
     HeroMetrics cachedMetrics_;
 
     // Text effects. Times are seconds on the steady clock.
@@ -169,13 +174,16 @@ private:
     FxLine bannerSub_;
     AnswerResult lastResult_;
 
-    int historyOperation_ = 0;
+    int historySubject_ = 0;
+    int historyTopic_ = 0;
     int historyResult_ = 0;
     int historyRange_ = 0;
     bool initialized_ = false;
 
     // Last rendered geometry, used by the UI tests.
     ImVec2 heroCenter_{0.0f, 0.0f};
+    ImVec2 heroMin_{0.0f, 0.0f};
+    ImVec2 heroMax_{0.0f, 0.0f};
     ImVec2 slotMin_{0.0f, 0.0f};
     ImVec2 slotMax_{0.0f, 0.0f};
     float heroSize_ = 0.0f;
@@ -195,6 +203,7 @@ public:
     std::string TestAnswerBuffer() const { return answerBuffer_; }
     bool TestWrongHeld() const { return wrongHeld_; }
     bool TestPopupOpen() const { return popupOpen_; }
+    bool TestReplay() const { return session_.IsReplay(); }
     int TestPage() const { return static_cast<int>(page_); }
     bool TestAutoJudge() const { return autoJudge_; }
     bool TestDark() const { return dark_; }
@@ -205,15 +214,27 @@ public:
     bool TestBannerVisible() const { return banner_.Visible(now_); }
     ImGuiID TestAnswerId() const { return answerId_; }
     ImVec2 TestHeroCenter() const { return heroCenter_; }
+    ImVec2 TestHeroMin() const { return heroMin_; }
+    ImVec2 TestHeroMax() const { return heroMax_; }
     ImVec2 TestSlotMin() const { return slotMin_; }
     ImVec2 TestSlotMax() const { return slotMax_; }
     float TestHeroSize() const { return heroSize_; }
     float TestCaretX() const { return caretX_; }
     ImVec2 TestNavCenter(int index) const { return navCenter_[index]; }
     float TestScale() const { return uiScale_; }
+    // True when the font really carries the character, not a fallback mark.
+    bool TestHeroHasGlyph(unsigned int codepoint) const {
+        return fonts_.hero->FindGlyphNoFallback(static_cast<ImWchar>(codepoint)) != nullptr;
+    }
+    bool TestBodyHasGlyph(unsigned int codepoint) const {
+        return fonts_.body->FindGlyphNoFallback(static_cast<ImWchar>(codepoint)) != nullptr;
+    }
+    void TestSetSubject(Subject subject, int topic) { SetSubject(subject, topic); }
     void TestSetOperation(Operation operation) { SetOperation(operation); }
     void TestSetDigits(int digits) { SetDigits(digits); }
     void TestSetDifficulty(int difficulty) { SetDifficulty(difficulty); }
+    Subject TestSubject() const { return configuration_.subject; }
+    int TestTopic() const { return configuration_.topic; }
     int TestDigits() const { return configuration_.digits; }
     void TestSetAutoJudge(bool enabled) { SetAutoJudge(enabled); }
     void TestSetDark(bool enabled) { SetDark(enabled); }

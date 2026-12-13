@@ -47,10 +47,10 @@ struct AttemptRecord {
     int xpEarned = 0;
 };
 
-struct OperationStat {
-    Operation operation = Operation::Mixed;
+struct TopicStat {
+    Subject subject = Subject::Arithmetic;
+    int topic = 0;
     int difficulty = 0;
-    int digits = 0;               // 0 = recorded before digit counts were stored
     int answered = 0;
     int firstTry = 0;             // first submissions
     int firstTryCorrect = 0;
@@ -70,12 +70,13 @@ struct Statistics {
     int bestStreak = 0;
     int todayAnswered = 0;
     int todayCorrect = 0;
-    int dailyStreak = 0;
+    int totalDays = 0;          // days with at least one answer, ever
+    int longestStreak = 0;      // longest run of consecutive days
     double averageSeconds = 0.0;  // median of the most recent first-try correct answers
     int medianSamples = 0;        // how many answers that median is based on
     std::vector<DailyStat> week;
     std::vector<SessionRecord> recentSessions;
-    std::vector<OperationStat> operations;
+    std::vector<TopicStat> topics;
 };
 
 class Database {

@@ -6,6 +6,7 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <array>
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
@@ -21,6 +22,8 @@ constexpr float kHeaderHeight = 64.0f;
 constexpr float kFooterHeight = 76.0f;
 constexpr float kHeroSize = 72.0f;
 constexpr float kHeroMinSize = 34.0f;
+constexpr float kAnswerSize = 54.0f;
+constexpr float kHeroGap = 30.0f;
 constexpr float kWrongHoldSeconds = 0.38f;
 constexpr double kGuardSeconds = 0.15;
 constexpr double kMaxFrameDelta = 0.1;
@@ -161,18 +164,34 @@ bool App::Initialize(SDL_Window* window, const std::string& databasePath, float 
     statistics_ = database_.LoadStatistics();
     advice_ = BuildAdvice();
     todayBase_ = statistics_.todayAnswered;
-    streakBase_ = statistics_.dailyStreak;
-    answeredTodayAtStart_ = statistics_.todayAnswered > 0;
+    totalDaysBase_ = statistics_.totalDays;
     configuration_.mode = database_.GetSetting("adaptive", 1) == 0
         ? TrainingMode::Fixed : TrainingMode::Continuous;
-    configuration_.operation = static_cast<Operation>(
-        std::clamp(database_.GetSetting("operation", 0), 0, kOperationCount));
+    // An "operation" saved by an earlier version is the arithmetic topic.
+    const bool hasSubject = database_.GetSetting("subject", -1) >= 0;
+    configuration_.subject = static_cast<Subject>(std::clamp(
+        database_.GetSetting("subject", 0), 0, kSubjectCount));
+    configuration_.topic = hasSubject ? database_.GetSetting("topic", 0)
+        : std::clamp(database_.GetSetting("operation", 0), 0, kOperationCount);
+    if (configuration_.topic >= 1 && configuration_.topic <= kOperationCount) {
+        configuration_.subject = Subject::Arithmetic;
+    } else if (FindTopic(configuration_.topic) == nullptr) {
+        configuration_.topic = 0;
+    }
     configuration_.difficulty = std::clamp(database_.GetSetting("difficulty", 1), 1, kMaxDifficulty);
     configuration_.digits = std::clamp(database_.GetSetting("digits", 0), 0, kMaxDigits);
     autoJudge_ = database_.GetSetting("auto_judge", 1) != 0;
 
     session_.Start(configuration_);
-    session_.SetDifficultyCap(DifficultyCap(GetLevelInfo(profile_.totalXp).level));
+    // What the player is good at in each subject is remembered between runs.
+    for (int index = 1; index <= kSubjectCount; ++index) {
+        const int stored = database_.GetSetting("skill." + std::to_string(index), -1);
+        if (stored >= 0) session_.SetSkill(static_cast<Subject>(index), stored / 100.0);
+    }
+    // Questions missed last time come back quietly, a few questions apart.
+    replayEnabled_ = database_.GetSetting("replay", 1) != 0;
+    session_.EnableReplay(replayEnabled_);
+    if (replayEnabled_) session_.SeedReplay(database_.LoadReviewQuestions(10));
     attemptEventId_ = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     if (!database_.BeginSession(configuration_)) {
@@ -194,12 +213,15 @@ void App::Shutdown() {
     if (!initialized_) return;
     RetryPendingAttempts();
     SaveActiveSession();
-    database_.SetSetting("operation", static_cast<int>(configuration_.operation));
-    database_.SetSetting("difficulty", session_.currentDifficulty());
+    database_.SetSetting("subject", static_cast<int>(configuration_.subject));
+    database_.SetSetting("topic", configuration_.topic);
+    database_.SetSetting("difficulty", configuration_.difficulty);
     database_.SetSetting("adaptive", configuration_.mode == TrainingMode::Continuous ? 1 : 0);
     database_.SetSetting("digits", configuration_.digits);
     database_.SetSetting("auto_judge", autoJudge_ ? 1 : 0);
     database_.SetSetting("dark", dark_ ? 1 : 0);
+    database_.SetSetting("replay", replayEnabled_ ? 1 : 0);
+    SaveSkills();
     database_.Close();
     initialized_ = false;
 }
@@ -284,6 +306,11 @@ void App::Render() {
     // to learn it here, it reads per-frame state and faults between frames.
     const bool popupOpen = popupOpen_;
     if (page_ == Page::Practice && !popupOpen && !paused_) questionElapsed_ += frameDelta_;
+    // Text that depends on the language is rebuilt when it changes.
+    if (cachedLanguage_ != GetLanguage()) {
+        cachedLanguage_ = GetLanguage();
+        questionCacheValid_ = false;
+    }
 
     level_ = GetLevelInfo(profile_.totalXp);
     const float target = level_.Fraction();
@@ -372,7 +399,8 @@ void App::RenderHeader(const Layout& layout) {
         Rgba(palette_.inkSoft), EvolutionName(level.level));
 
     // Navigation.
-    static const char* const labels[4] = {
+    // Read every frame: the language can change while the window is open.
+    const char* const labels[4] = {
         Text(T_NavPractice), Text(T_NavStatistics), Text(T_NavHistory), Text(T_NavSettings)
     };
     const Page pages[3] = { Page::Practice, Page::Statistics, Page::History };
@@ -432,7 +460,10 @@ void App::RenderHeader(const Layout& layout) {
     if (popupOpen_) {
         ImGui::SetNextWindowPos(ImVec2(x + layout.width, tabTop + tabHeight + 8.0f * s),
             ImGuiCond_Always, ImVec2(1.0f, 0.0f));
-        ImGui::SetNextWindowSizeConstraints(ImVec2(470.0f * s, 0.0f), ImVec2(470.0f * s, FLT_MAX));
+        // Never taller than the window: a long list of topics scrolls instead.
+        const float maxPopupHeight = ImGui::GetWindowHeight() - (tabTop + tabHeight) - 16.0f * s;
+        ImGui::SetNextWindowSizeConstraints(ImVec2(470.0f * s, 0.0f),
+            ImVec2(470.0f * s, std::max(220.0f * s, maxPopupHeight)));
     }
     const bool popupNow = ImGui::BeginPopup(kSettingsPopup);
     if (popupNow) {
@@ -525,11 +556,36 @@ void App::RenderSettings() {
     };
 
     if (settingsTab_ == 0) {
+        groupBegin(Text(T_Subject));
+        for (int index = 0; index <= kSubjectCount; ++index) {
+            const auto subject = static_cast<Subject>(index);
+            if (chip("subject", SubjectName(subject), configuration_.subject == subject)) {
+                SetSubject(subject, 0);
+            }
+        }
+        groupEnd();
+
+        // The topics on offer follow the subject: arithmetic operations for
+        // "mixed" and "arithmetic", the subject's own topics otherwise.
+        const bool arithmetic = configuration_.subject == Subject::Mixed
+            || configuration_.subject == Subject::Arithmetic;
         groupBegin(Text(T_Topic));
-        for (int index = 0; index <= kOperationCount; ++index) {
-            if (chip("operation", OperationName(static_cast<Operation>(index)),
-                static_cast<int>(configuration_.operation) == index)) {
-                SetOperation(static_cast<Operation>(index));
+        if (chip("topic", Text(T_AllTopics), configuration_.topic == 0)) {
+            SetSubject(configuration_.subject, 0);
+        }
+        if (arithmetic) {
+            for (int index = 1; index <= kOperationCount; ++index) {
+                if (chip("topic", OperationName(static_cast<Operation>(index)), configuration_.topic == index)) {
+                    SetSubject(configuration_.subject, index);
+                }
+            }
+        } else {
+            const int first = FirstTopicOf(configuration_.subject);
+            for (int index = 0; index < TopicsInSubject(configuration_.subject); ++index) {
+                const TopicInfo& info = Topic(first + index);
+                if (chip("topic", Text(info.title), configuration_.topic == info.id)) {
+                    SetSubject(configuration_.subject, info.id);
+                }
             }
         }
         groupEnd();
@@ -555,10 +611,16 @@ void App::RenderSettings() {
             if (chip("digits", label, configuration_.digits == digits)) SetDigits(digits);
         }
         groupEnd();
+        if (!arithmetic) ImGui::TextDisabled("%s", Text(T_DigitsNote));
 
         groupBegin(Text(T_Judge));
         if (chip("judge", Text(T_AutoJudge), autoJudge_)) SetAutoJudge(true);
         if (chip("judge", Text(T_EnterSubmit), !autoJudge_)) SetAutoJudge(false);
+        groupEnd();
+
+        groupBegin(Text(T_Replay));
+        if (chip("replay", Text(T_On), replayEnabled_)) SetReplay(true);
+        if (chip("replay", Text(T_Off), !replayEnabled_)) SetReplay(false);
         groupEnd();
     } else {
         groupBegin(Text(T_Language));
@@ -598,45 +660,56 @@ void App::RenderPractice(const Layout& layout) {
     const float centerX = origin.x + layout.left + layout.width * 0.5f;
     const float centerY = origin.y + layout.top + (layout.bottom - layout.top) * 0.47f;
 
-    // The whole row is "expression = answer". Its size follows the available
-    // width. The strings and their measurements are rebuilt only when the
-    // question changes, not on every frame.
+    // The question is one line and the answer box sits centred underneath it,
+    // so a long expression never squeezes the place to type. Strings and
+    // measurements are rebuilt only when the question changes.
     const float baseSize = kHeroSize * s;
-    if (!questionCacheValid_ || question.left != cachedQuestion_.left
-        || question.right != cachedQuestion_.right || question.answer != cachedQuestion_.answer
-        || question.difficulty != cachedQuestion_.difficulty
-        || question.operation != cachedQuestion_.operation) {
-        cachedQuestion_ = question;
-        cachedExpression_ = question.Expression() + " =";
+    const float answerSize = kAnswerSize * s;
+    const std::string questionText = question.Expression();
+    if (!questionCacheValid_ || questionText != cachedExpression_) {
+        cachedExpression_ = questionText;
         cachedAnswer_ = question.HintText();
-        cachedMetrics_ = MeasureHero(cachedExpression_, cachedAnswer_, baseSize);
+        cachedContext_ = ContextLine(question);
+        cachedMetrics_ = MeasureHero(cachedExpression_, cachedAnswer_);
         questionCacheValid_ = true;
     }
     const std::string& expression = cachedExpression_;
     const HeroMetrics& metrics = cachedMetrics_;
     const float maxRowWidth = layout.width - 40.0f * s;
-    const float size = std::max(baseSize * std::min(1.0f, maxRowWidth / std::max(1.0f, metrics.rowWidth)),
+    const float size = std::max(baseSize * std::min(1.0f, maxRowWidth / std::max(1.0f, metrics.expressionWidth)),
         kHeroMinSize * s);
     const float ratio = size / baseSize;
+    const float answerRatio = answerSize / (kHeroSize * s);
     const float expressionWidth = metrics.expressionWidth * ratio;
-    const float slotWidth = metrics.slotWidth * ratio;
-    const float gap = metrics.gap * ratio;
-    const float padX = metrics.padX * ratio;
-    const float padY = metrics.padY * ratio;
-    const float rowLeft = centerX - (expressionWidth + gap + slotWidth) * 0.5f;
-    const float baseline = centerY + size * 0.36f;
-    const float textTop = baseline - fonts_.hero->Ascent * (size / fonts_.hero->FontSize);
-    const float slotLeft = rowLeft + expressionWidth + gap;
-    const float frameTop = textTop - padY; // text field frame: its baseline matches the expression
-    const float slotPad = size * 0.20f;
-    const ImVec2 slotMin(slotLeft, baseline - size * 0.72f - slotPad); // visible slot around the digits
-    const ImVec2 slotMax(slotLeft + slotWidth, baseline + slotPad);
-    heroCenter_ = ImVec2(centerX, centerY);
+    const float slotWidth = metrics.slotWidth;
+    const float padX = metrics.padX;
+    const float padY = metrics.padY;
+    const float ascent = fonts_.hero->Ascent * ratio;
+    const float descent = fonts_.hero->Descent * ratio;
+    const float answerAscent = fonts_.hero->Ascent * answerRatio;
+    const float answerDescent = fonts_.hero->Descent * answerRatio;
+    const float slotHeight = answerAscent + answerDescent + padY * 2.0f;
+    const float blockHeight = ascent + descent + kHeroGap * s + slotHeight;
+    const float blockTop = centerY - blockHeight * 0.5f;
+    const float heroLeft = centerX - expressionWidth * 0.5f;
+    const float heroTop = blockTop;
+    const float baseline = heroTop + ascent;
+    const float slotTop = blockTop + ascent + descent + kHeroGap * s;
+    const float slotLeft = centerX - slotWidth * 0.5f;
+    const float textTop = slotTop + padY;
+    const float answerBaseline = textTop + answerAscent;
+    const ImVec2 slotMin(slotLeft, slotTop);
+    const ImVec2 slotMax(slotLeft + slotWidth, slotTop + slotHeight);
+    heroCenter_ = ImVec2(centerX, heroTop + (ascent + descent) * 0.5f);
+    heroMin_ = ImVec2(heroLeft, heroTop);
+    heroMax_ = ImVec2(heroLeft + expressionWidth, heroTop + ascent + descent);
     slotMin_ = slotMin;
     slotMax_ = slotMax;
     heroSize_ = size;
 
-    const float enter = EaseOutCubic(static_cast<float>(now_ - questionShownAt_) / 0.22f);
+    // The next question appears a moment after the old one starts to leave,
+    // so the two never sit on top of each other.
+    const float enter = EaseOutCubic(static_cast<float>(now_ - questionShownAt_ - 0.06) / 0.22f);
     const float shakeT = static_cast<float>(now_ - shakeAt_);
     float shake = 0.0f;
     if (shakeT >= 0.0f && shakeT < kWrongHoldSeconds) {
@@ -645,26 +718,18 @@ void App::RenderPractice(const Layout& layout) {
     }
     const float lift = (1.0f - enter) * 14.0f * s;
 
-    // The answered question leaves upwards while the next one fades in.
+    // The answered question, with its answer, leaves upwards while the next fades in.
     const float swapT = static_cast<float>(now_ - swapAt_);
-    if (swapT >= 0.0f && swapT < 0.18f && !swapExpression_.empty()) {
-        const HeroMetrics old = MeasureHero(swapExpression_, swapAnswer_, baseSize);
-        const float oldSize = std::max(
-            baseSize * std::min(1.0f, maxRowWidth / std::max(1.0f, old.rowWidth)), kHeroMinSize * s);
-        const float oldRatio = oldSize / baseSize;
-        const float oldLeft = centerX - old.rowWidth * oldRatio * 0.5f;
-        const float oldBaseline = centerY + oldSize * 0.36f - EaseOutCubic(swapT / 0.18f) * 26.0f * s;
-        const float oldTop = oldBaseline - fonts_.hero->Ascent * (oldSize / fonts_.hero->FontSize);
-        const ImU32 fade = Rgba(palette_.correct, 1.0f - swapT / 0.18f);
-        draw->AddText(fonts_.hero, oldSize, ImVec2(oldLeft, oldTop), fade, swapExpression_.c_str());
-        draw->AddText(fonts_.hero, oldSize,
-            ImVec2(oldLeft + (old.expressionWidth + old.gap + old.padX) * oldRatio, oldTop),
-            fade, swapAnswer_.c_str());
+    if (swapT >= 0.0f && swapT < 0.11f && !swapExpression_.empty()) {
+        const std::string line = swapExpression_ + " = " + swapAnswer_;
+        const float lineWidth = TextWidth(fonts_.hero, size, line.c_str());
+        const float rise = EaseOutCubic(swapT / 0.11f) * 30.0f * s;
+        draw->AddText(fonts_.hero, size, ImVec2(centerX - lineWidth * 0.5f, heroTop - rise),
+            Rgba(palette_.correct, 1.0f - swapT / 0.11f), line.c_str());
     }
 
-    const float rowX = rowLeft + shake;
-    const float rowY = textTop + lift;
-    draw->AddText(fonts_.hero, size, ImVec2(rowX, rowY), Rgba(palette_.ink, enter), expression.c_str());
+    draw->AddText(fonts_.hero, size, ImVec2(heroLeft, heroTop + lift), Rgba(palette_.ink, enter),
+        expression.c_str());
 
     ImVec4 tint = wrongHeld_ ? WithAlpha(palette_.wrong, 0.16f) : palette_.accentSoft;
     const float flashT = static_cast<float>(now_ - correctFlashAt_);
@@ -672,19 +737,19 @@ void App::RenderPractice(const Layout& layout) {
         tint = Mix(WithAlpha(palette_.correct, 0.22f), tint, flashT / 0.32f);
     }
     draw->AddRectFilled(ImVec2(slotMin.x + shake, slotMin.y + lift), ImVec2(slotMax.x + shake, slotMax.y + lift),
-        Rgba(tint, enter), size * 0.16f);
+        Rgba(tint, enter), answerSize * 0.2f);
 
     // Answer field: ImGui owns the input logic, this view draws the text and
     // caret so the native one-pixel caret never shows.
-    ImGui::SetCursorScreenPos(ImVec2(slotLeft + shake, frameTop + lift));
+    ImGui::SetCursorScreenPos(ImVec2(slotLeft + shake + padX, textTop + lift));
     ImGui::PushFont(fonts_.hero);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(padX, padY));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
     const ImVec4 clear(0.0f, 0.0f, 0.0f, 0.0f);
     ImGui::PushStyleColor(ImGuiCol_FrameBg, clear);
     ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, clear);
     ImGui::PushStyleColor(ImGuiCol_FrameBgActive, clear);
     ImGui::PushStyleColor(ImGuiCol_Text, clear);
-    ImGui::SetNextItemWidth(slotWidth);
+    ImGui::SetNextItemWidth(slotWidth - padX * 2.0f);
     if (focusAnswer_) {
         ImGui::SetKeyboardFocusHere();
         focusAnswer_ = false;
@@ -708,17 +773,17 @@ void App::RenderPractice(const Layout& layout) {
         lastLength_ = length;
         lastInputAt_ = now_;
     }
-    const ImVec2 textOrigin(slotLeft + shake + padX, frameTop + lift + padY);
-    draw->PushClipRect(ImVec2(slotLeft + shake, frameTop + lift),
-        ImVec2(slotLeft + shake + slotWidth, frameTop + lift + size + padY * 2.0f), true);
-    draw->AddText(fonts_.hero, size, textOrigin,
+    const ImVec2 textOrigin(slotLeft + shake + padX, textTop + lift);
+    draw->PushClipRect(ImVec2(slotMin.x + shake, slotMin.y + lift),
+        ImVec2(slotMax.x + shake, slotMax.y + lift), true);
+    draw->AddText(fonts_.hero, answerSize, textOrigin,
         Rgba(wrongHeld_ ? palette_.wrong : palette_.ink, wrongHeld_ ? 1.0f : enter), answerBuffer_);
     if (!wrongHeld_) {
         int cursor = length;
         if (const ImGuiInputTextState* state = ImGui::GetInputTextState(answerId_)) {
             cursor = std::clamp(state->GetCursorPos(), 0, length);
         }
-        const float caretX = textOrigin.x + TextWidth(fonts_.hero, size, answerBuffer_, cursor);
+        const float caretX = textOrigin.x + TextWidth(fonts_.hero, answerSize, answerBuffer_, cursor);
         caretX_ = caretX;
         // Soft blink; stays solid for half a second after the last change.
         const double sinceInput = now_ - lastInputAt_;
@@ -728,8 +793,8 @@ void App::RenderPractice(const Layout& layout) {
             caretAlpha = phase < 0.55f ? std::min(1.0f, phase / 0.12f)
                 : std::max(0.0f, 1.0f - (phase - 0.55f) / 0.12f);
         }
-        draw->AddRectFilled(ImVec2(caretX, baseline - size * 0.76f + lift),
-            ImVec2(caretX + 3.0f * s, baseline + size * 0.06f + lift),
+        draw->AddRectFilled(ImVec2(caretX, answerBaseline - answerAscent * 0.92f + lift),
+            ImVec2(caretX + 3.0f * s, answerBaseline + answerDescent * 0.25f + lift),
             Rgba(palette_.accent, enter * caretAlpha), 1.5f * s);
     }
     draw->PopClipRect();
@@ -737,16 +802,9 @@ void App::RenderPractice(const Layout& layout) {
     // Context line: what is being practised.
     const float bodySize = fonts_.body->FontSize;
     const float bodyLine = bodySize * 1.36f;
-    const float contextTop = baseline - size * 0.74f - 22.0f * s - bodyLine + lift;
-    char context[64];
-    if (configuration_.digits > 0) std::snprintf(context, sizeof(context), Text(T_ContextDigits), question.digits);
-    else std::snprintf(context, sizeof(context), Text(T_ContextDifficulty), question.difficulty);
-    const char* operationName = OperationName(question.operation);
-    const float nameWidth = TextWidth(fonts_.body, bodySize, operationName);
-    const float contextWidth = TextWidth(fonts_.body, bodySize, context);
-    const float contextX = centerX - (nameWidth + contextWidth) * 0.5f;
-    draw->AddText(fonts_.body, bodySize, ImVec2(contextX, contextTop), Rgba(palette_.inkSoft, enter), operationName);
-    draw->AddText(fonts_.body, bodySize, ImVec2(contextX + nameWidth, contextTop), Rgba(palette_.muted, enter), context);
+    const float contextTop = heroTop - 14.0f * s - bodyLine + lift;
+    DrawCentered(draw, fonts_.body, bodySize, centerX, contextTop, Rgba(palette_.inkSoft, enter),
+        cachedContext_.c_str());
 
     // Text effects: praise above, feedback below, level up at the top. They
     // step aside while the settings popup is open.
@@ -756,7 +814,7 @@ void App::RenderPractice(const Layout& layout) {
         bannerSub_.Draw(draw, now_, centerX, origin.y + layout.top + 60.0f * s);
     }
 
-    const float feedbackY = baseline + size * 0.10f + 40.0f * s;
+    const float feedbackY = slotMax.y + 34.0f * s;
     if (feedback_.Visible(now_)) {
         feedback_.Draw(draw, now_, centerX, feedbackY);
     } else {
@@ -793,6 +851,28 @@ void App::RenderPractice(const Layout& layout) {
 
     ImGui::SetCursorScreenPos(ImVec2(origin.x + layout.left, origin.y + layout.bottom));
     ImGui::Dummy(ImVec2(layout.width, 1.0f));
+}
+
+// The small line above the question: subject, topic and difficulty.
+std::string App::ContextLine(const Question& question) const {
+    std::string text;
+    if (question.subject == Subject::Arithmetic) {
+        text += OperationName(question.operation);
+    } else {
+        text += SubjectName(question.subject);
+        text += " ";
+        text += Text(T_Dot);
+        text += " ";
+        text += TopicTitle(question.topic);
+    }
+    char tail[64];
+    if (question.subject == Subject::Arithmetic && configuration_.digits > 0) {
+        std::snprintf(tail, sizeof(tail), Text(T_ContextDigits), question.digits);
+    } else {
+        std::snprintf(tail, sizeof(tail), Text(T_ContextDifficulty), question.difficulty);
+    }
+    text += tail;
+    return text;
 }
 
 void App::RenderFooter(const Layout& layout) {
@@ -832,7 +912,7 @@ void App::RenderFooter(const Layout& layout) {
         std::snprintf(buffer, sizeof(buffer), Text(T_FooterToNext), level.nextLevelXp - profile_.totalXp);
     }
     rightPiece(buffer, palette_.muted);
-    const int days = StreakDays();
+    const int days = ActiveDays();
     if (days >= 2) {
         rightPiece(Text(T_Dot), palette_.faint);
         std::snprintf(buffer, sizeof(buffer), Text(T_DayStreak), days);
@@ -840,22 +920,22 @@ void App::RenderFooter(const Layout& layout) {
     }
 }
 
-App::HeroMetrics App::MeasureHero(const std::string& expression, const std::string& answer, float size) const {
+App::HeroMetrics App::MeasureHero(const std::string& expression, const std::string& answer) const {
     HeroMetrics metrics;
-    metrics.padX = size * 0.22f;
-    metrics.padY = size * 0.16f;
-    metrics.gap = size * 0.30f;
-    metrics.expressionWidth = TextWidth(fonts_.hero, size, expression.c_str());
-    const float answerWidth = std::max(TextWidth(fonts_.hero, size, answer.c_str()),
-        TextWidth(fonts_.hero, size, "0"));
+    const float answerSize = kAnswerSize * uiScale_;
+    metrics.expressionWidth = TextWidth(fonts_.hero, kHeroSize * uiScale_, expression.c_str());
+    metrics.padX = answerSize * 0.34f;
+    metrics.padY = answerSize * 0.16f;
+    // Room for at least two digits, however short the answer is.
+    const float answerWidth = std::max(TextWidth(fonts_.hero, answerSize, answer.c_str()),
+        TextWidth(fonts_.hero, answerSize, "00"));
     metrics.slotWidth = answerWidth + metrics.padX * 2.0f;
-    metrics.rowWidth = metrics.expressionWidth + metrics.gap + metrics.slotWidth;
     return metrics;
 }
 
-int App::StreakDays() const {
-    if (answeredTodayAtStart_) return std::max(1, streakBase_);
-    return session_.answered() > 0 ? streakBase_ + 1 : streakBase_;
+// Days with practice so far. It never resets: a missed day costs nothing.
+int App::ActiveDays() const {
+    return totalDaysBase_ + (totalDaysBase_ == 0 && session_.answered() > 0 ? 1 : 0);
 }
 
 void App::ClearAnswer() {
@@ -876,7 +956,7 @@ bool App::FullLengthReached(const Question& question, const char* text, double v
     const int decimals = static_cast<int>(std::strlen(point + 1));
     if (decimals < 1) return false;
     // Typing more digits moves the value by less than one unit of the last place.
-    return std::fabs(value - question.answer) - std::pow(10.0, -decimals) > kAnswerTolerance;
+    return std::fabs(value - question.answer) - std::pow(10.0, -decimals) > AnswerTolerance(question.answer);
 }
 
 void App::SubmitCurrentAnswer(bool autoJudged) {
@@ -885,10 +965,9 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
     if (!ParseAnswer(answerBuffer_, given)) return;
     const double elapsed = questionElapsed_;
     const int levelBefore = GetLevelInfo(profile_.totalXp).level;
-    const int capBefore = DifficultyCap(levelBefore);
     const int difficultyBefore = question.difficulty;
     const int recordBefore = profile_.bestStreak;
-    const std::string expression = question.Expression() + " =";
+    const std::string expression = question.Expression();
 
     lastResult_ = session_.SubmitAnswer(given, elapsed);
     const bool correct = lastResult_.correct;
@@ -906,7 +985,6 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
         ShowToast(Text(T_SaveFailed), 6.0);
     }
     const int levelAfter = GetLevelInfo(profile_.totalXp).level;
-    const int capAfter = DifficultyCap(levelAfter);
 
     questionElapsed_ = 0.0;
     lastInputAt_ = now_;
@@ -923,6 +1001,8 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
         session_.Advance();
         questionShownAt_ = now_;
         streakPulseAt_ = now_;
+        questionCacheValid_ = false;
+        if (session_.answered() % 10 == 0) SaveSkills();
         if (autoJudged) {
             ignoreDigitsUntil_ = now_ + kGuardSeconds;
             ignoreDigitFrames_ = 2;
@@ -953,6 +1033,8 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
             praise.push_back({ count, fonts_.display, displaySize, palette_.accent });
             praise.push_back({ u8"  ", fonts_.heading, headingSize, palette_.accent });
             praise.push_back({ StreakWord(streak), fonts_.heading, headingSize, palette_.accent });
+        } else if (session_.IsReplay()) {
+            // A returning question needs no comment.
         } else if (nextDifficulty > difficultyBefore) {
             std::snprintf(count, sizeof(count), "%d", nextDifficulty);
             praise.push_back({ Text(T_LevelPrefix), fonts_.body, bodySize, palette_.muted });
@@ -975,15 +1057,8 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
                 { u8"  ", fonts_.heading, headingSize, palette_.ink },
                 { EvolutionName(levelAfter), fonts_.heading, headingSize, palette_.ink } },
                 now_, 0.2f, 1.8f, 0.4f, 10.0f * s, 0.045f, false);
-            if (capAfter > capBefore) {
-                char unlock[48];
-                std::snprintf(unlock, sizeof(unlock), Text(T_UnlockedLevel), capAfter);
-                bannerSub_.Show({ { unlock, fonts_.body, bodySize, palette_.inkSoft } },
-                    now_ + 0.35, 0.2f, 1.45f, 0.4f, 8.0f * s, 0.03f, false);
-            }
             levelFlashAt_ = now_;
             xpFractionShown_ = GetLevelInfo(profile_.totalXp).Fraction();
-            session_.SetDifficultyCap(capAfter);
         }
     } else {
         // Keep the wrong answer on screen while it shakes, then clear it if
@@ -1044,10 +1119,53 @@ void App::Navigate(Page page) {
     }
 }
 
+void App::SetSubject(Subject subject, int topic) {
+    configuration_.subject = subject;
+    configuration_.topic = topic;
+    session_.SetSubject(subject, topic);
+    database_.SetSetting("subject", static_cast<int>(subject));
+    database_.SetSetting("topic", topic);
+}
+
 void App::SetOperation(Operation operation) {
-    configuration_.operation = operation;
-    session_.SetOperation(operation);
-    database_.SetSetting("operation", static_cast<int>(operation));
+    SetSubject(Subject::Arithmetic, static_cast<int>(operation));
+}
+
+void App::SaveSkills() {
+    for (int index = 1; index <= kSubjectCount; ++index) {
+        const auto subject = static_cast<Subject>(index);
+        database_.SetSetting("skill." + std::to_string(index),
+            static_cast<int>(std::lround(session_.Skill(subject) * 100.0)));
+    }
+}
+
+// Starts a fresh session with what the player had chosen; used when the
+// account changes.
+void App::RestartSession() {
+    std::array<double, kSubjectCount + 1> skills{};
+    for (int index = 1; index <= kSubjectCount; ++index) {
+        skills[index] = session_.Skill(static_cast<Subject>(index));
+    }
+    SaveActiveSession();
+    session_.Start(configuration_);
+    for (int index = 1; index <= kSubjectCount; ++index) {
+        session_.SetSkill(static_cast<Subject>(index), skills[index]);
+    }
+    session_.EnableReplay(replayEnabled_);
+    if (replayEnabled_) session_.SeedReplay(database_.LoadReviewQuestions(10));
+    wrongHeld_ = false;
+    ClearAnswer();
+    savedAttempts_ = 0;
+    sessionStartedAt_ = now_;
+    questionElapsed_ = 0.0;
+    questionShownAt_ = now_;
+    questionCacheValid_ = false;
+}
+
+void App::SetReplay(bool enabled) {
+    replayEnabled_ = enabled;
+    session_.EnableReplay(enabled);
+    database_.SetSetting("replay", enabled ? 1 : 0);
 }
 
 void App::SetDifficulty(int difficulty) {
@@ -1064,7 +1182,7 @@ void App::SetDigits(int digits) {
     configuration_.digits = std::clamp(digits, 0, kMaxDigits);
     if (configuration_.digits > 0) configuration_.mode = TrainingMode::Fixed;
     session_.SetDigits(configuration_.digits);
-    configuration_.difficulty = session_.currentDifficulty();
+    configuration_.difficulty = session_.settings().difficulty;
     database_.SetSetting("digits", configuration_.digits);
     database_.SetSetting("difficulty", configuration_.difficulty);
     if (configuration_.digits > 0) database_.SetSetting("adaptive", 0);
@@ -1097,6 +1215,13 @@ void App::SetDark(bool enabled) {
 void App::SetLanguage(Language language) {
     smm::SetLanguage(language);
     database_.SetSetting("language", static_cast<int>(language));
+    // Words already on screen keep the old language; they would read as a
+    // leftover, so they are dropped.
+    feedback_.Clear();
+    praise_.Clear();
+    banner_.Clear();
+    bannerSub_.Clear();
+    toast_.clear();
 }
 
 void App::ShowToast(const std::string& message, double seconds) {
@@ -1118,13 +1243,21 @@ void App::RenderToast(const Layout& layout) {
     DrawText(draw, fonts_.body, size, ImVec2(x + 18.0f * s, y + 9.0f * s), Rgba(palette_.onAccent), toast_.c_str());
 }
 
+// "动能", "加法", or "物理 · 动能" for a topic of another subject.
+std::string App::TopicLabel(Subject subject, int topic) {
+    if (subject == Subject::Arithmetic || topic < 100) {
+        return OperationName(static_cast<Operation>(topic));
+    }
+    return std::string(SubjectName(subject)) + " " + Text(T_Dot) + " " + TopicTitle(topic);
+}
+
 std::vector<std::string> App::BuildAdvice() const {
     std::vector<std::string> lines;
-    const OperationStat* weakest = nullptr;
-    const OperationStat* slowest = nullptr;
-    const OperationStat* fastest = nullptr;
+    const TopicStat* weakest = nullptr;
+    const TopicStat* slowest = nullptr;
+    const TopicStat* fastest = nullptr;
     double weakestAccuracy = 1.0;
-    for (const OperationStat& stat : statistics_.operations) {
+    for (const TopicStat& stat : statistics_.topics) {
         if (stat.firstTry >= 10) {
             const double accuracy = static_cast<double>(stat.firstTryCorrect) / stat.firstTry;
             if (accuracy < 0.9 && accuracy < weakestAccuracy) {
@@ -1140,16 +1273,16 @@ std::vector<std::string> App::BuildAdvice() const {
     char text[160];
     if (weakest) {
         std::snprintf(text, sizeof(text), Text(T_AdviceWeakest),
-            OperationName(weakest->operation), weakest->difficulty, weakestAccuracy * 100.0);
+            TopicLabel(weakest->subject, weakest->topic).c_str(), weakest->difficulty, weakestAccuracy * 100.0);
         lines.push_back(text);
     }
     if (slowest) {
         std::snprintf(text, sizeof(text), Text(T_AdviceSlower),
-            OperationName(slowest->operation), slowest->difficulty, slowest->speedChange * 100.0);
+            TopicLabel(slowest->subject, slowest->topic).c_str(), slowest->difficulty, slowest->speedChange * 100.0);
         lines.push_back(text);
     } else if (fastest) {
         std::snprintf(text, sizeof(text), Text(T_AdviceFaster),
-            OperationName(fastest->operation), fastest->difficulty, -fastest->speedChange * 100.0);
+            TopicLabel(fastest->subject, fastest->topic).c_str(), fastest->difficulty, -fastest->speedChange * 100.0);
         lines.push_back(text);
     }
     if (lines.empty()) {
@@ -1180,8 +1313,9 @@ void App::RenderStatistics(const Layout& layout) {
         const char* label;
         char value[48];
         char sub[64];
+        char sub2[64];
     };
-    Tile tiles[4];
+    Tile tiles[4]{};
     tiles[0].label = Text(T_TotalAnswered);
     std::snprintf(tiles[0].value, sizeof(tiles[0].value), "%d", statistics_.totalAnswered);
     std::snprintf(tiles[0].sub, sizeof(tiles[0].sub), Text(T_FooterToday), statistics_.todayAnswered);
@@ -1203,15 +1337,19 @@ void App::RenderStatistics(const Layout& layout) {
     std::snprintf(tiles[2].sub, sizeof(tiles[2].sub), Text(T_RecentFirstTry), statistics_.medianSamples);
     tiles[3].label = Text(T_BestStreak);
     std::snprintf(tiles[3].value, sizeof(tiles[3].value), "%d", statistics_.bestStreak);
-    if (statistics_.dailyStreak > 0) {
-        std::snprintf(tiles[3].sub, sizeof(tiles[3].sub), Text(T_DayStreak), statistics_.dailyStreak);
+    if (statistics_.totalDays > 0) {
+        std::snprintf(tiles[3].sub, sizeof(tiles[3].sub), Text(T_DayStreak), statistics_.totalDays);
+        if (statistics_.longestStreak > 1) {
+            std::snprintf(tiles[3].sub2, sizeof(tiles[3].sub2), Text(T_LongestStreak),
+                statistics_.longestStreak);
+        }
     } else {
         std::snprintf(tiles[3].sub, sizeof(tiles[3].sub), Text(T_FirstDay));
     }
 
     const float tileGap = 14.0f * s;
     const float tileWidth = (width - tileGap * 3.0f) / 4.0f;
-    const float tileHeight = 118.0f * s;
+    const float tileHeight = 146.0f * s;
     const ImVec2 cardPadding(26.0f * s, 21.0f * s);
     for (int index = 0; index < 4; ++index) {
         if (index > 0) ImGui::SameLine(0.0f, tileGap);
@@ -1224,6 +1362,7 @@ void App::RenderStatistics(const Layout& layout) {
         ImGui::TextUnformatted(tiles[index].value);
         ImGui::PopFont();
         ImGui::TextDisabled("%s", tiles[index].sub);
+        if (tiles[index].sub2[0] != '\0') ImGui::TextDisabled("%s", tiles[index].sub2);
         ImGui::EndChild();
         ImGui::PopStyleVar();
         ImGui::PopStyleColor();
@@ -1282,20 +1421,19 @@ void App::RenderStatistics(const Layout& layout) {
     ImGui::PopStyleVar();
     ImGui::PopStyleColor();
 
-    // Speed by operation, digit count and difficulty.
+    // Speed by subject, topic and difficulty.
     ImGui::Dummy(ImVec2(0.0f, 14.0f * s));
     ImGui::TextUnformatted(Text(T_SkillTitle));
     ImGui::TextDisabled("%s", Text(T_SkillNote));
-    if (statistics_.operations.empty()) {
+    if (statistics_.topics.empty()) {
         ImGui::TextDisabled("%s", Text(T_SkillEmpty));
     } else {
         double slowest = 0.1;
-        for (const OperationStat& stat : statistics_.operations) {
+        for (const TopicStat& stat : statistics_.topics) {
             if (stat.recentSamples > 0) slowest = std::max(slowest, stat.recentMedianSeconds);
         }
-        if (ImGui::BeginTable("Skills", 8, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
+        if (ImGui::BeginTable("Skills", 7, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
             ImGui::TableSetupColumn(Text(T_Topic));
-            ImGui::TableSetupColumn(Text(T_Digits));
             ImGui::TableSetupColumn(Text(T_Level));
             ImGui::TableSetupColumn(Text(T_StatCount));
             ImGui::TableSetupColumn(Text(T_FirstTryRate));
@@ -1303,12 +1441,9 @@ void App::RenderStatistics(const Layout& layout) {
             ImGui::TableSetupColumn(Text(T_RecentMedian));
             ImGui::TableSetupColumn(Text(T_Trend));
             ImGui::TableHeadersRow();
-            for (const OperationStat& stat : statistics_.operations) {
+            for (const TopicStat& stat : statistics_.topics) {
                 ImGui::TableNextRow();
-                ImGui::TableNextColumn(); ImGui::TextUnformatted(OperationName(stat.operation));
-                ImGui::TableNextColumn();
-                if (stat.digits > 0) ImGui::Text("%d", stat.digits);
-                else ImGui::TextDisabled("%s", Text(T_Dash));
+                ImGui::TableNextColumn(); ImGui::TextUnformatted(TopicLabel(stat.subject, stat.topic).c_str());
                 ImGui::TableNextColumn(); ImGui::Text("%d", stat.difficulty);
                 ImGui::TableNextColumn(); ImGui::Text("%d", stat.answered);
                 ImGui::TableNextColumn();
@@ -1383,24 +1518,53 @@ void App::RenderHistory(const Layout& layout) {
     ImGui::PopFont();
     ImGui::TextDisabled("%s", Text(T_HistoryNote));
 
-    static const char* const operations[] = {
-        Text(T_AllTopics), Text(T_Addition), Text(T_Subtraction), Text(T_Multiplication),
-        Text(T_Division), Text(T_Square), Text(T_SquareRoot), Text(T_Percentage)
-    };
-    static const char* const results[] = { Text(T_AllResults), Text(T_Correct), Text(T_Wrong) };
-    static const char* const ranges[] = { Text(T_AllTime), Text(T_Last7), Text(T_Last30) };
+    // Filters: subject, a topic of that subject, result and time range.
+    std::vector<const char*> subjects;
+    subjects.push_back(Text(T_AllTopics));
+    for (int index = 1; index <= kSubjectCount; ++index) {
+        subjects.push_back(SubjectName(static_cast<Subject>(index)));
+    }
+    std::vector<const char*> topics;
+    std::vector<int> topicIds;
+    topics.push_back(Text(T_AllTopics));
+    topicIds.push_back(0);
+    if (historySubject_ <= 1) {
+        for (int index = 1; index <= kOperationCount; ++index) {
+            topics.push_back(OperationName(static_cast<Operation>(index)));
+            topicIds.push_back(index);
+        }
+    } else {
+        const auto subject = static_cast<Subject>(historySubject_);
+        const int first = FirstTopicOf(subject);
+        for (int index = 0; index < TopicsInSubject(subject); ++index) {
+            topics.push_back(Text(Topic(first + index).title));
+            topicIds.push_back(Topic(first + index).id);
+        }
+    }
+    if (historyTopic_ >= static_cast<int>(topicIds.size())) historyTopic_ = 0;
+    const char* const results[] = { Text(T_AllResults), Text(T_Correct), Text(T_Wrong) };
+    const char* const ranges[] = { Text(T_AllTime), Text(T_Last7), Text(T_Last30) };
+
+    ImGui::SetNextItemWidth(130.0f * s);
+    if (ImGui::Combo("##historySubject", &historySubject_, subjects.data(),
+        static_cast<int>(subjects.size()))) {
+        historyTopic_ = 0;
+        RefreshHistory();
+    }
+    ImGui::SameLine();
     ImGui::SetNextItemWidth(150.0f * s);
-    if (ImGui::Combo("##historyOperation", &historyOperation_, operations, 8)) RefreshHistory();
+    if (ImGui::Combo("##historyTopic", &historyTopic_, topics.data(), static_cast<int>(topics.size()))) {
+        RefreshHistory();
+    }
     ImGui::SameLine();
     ImGui::SetNextItemWidth(120.0f * s);
     if (ImGui::Combo("##historyResult", &historyResult_, results, 3)) RefreshHistory();
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(140.0f * s);
+    ImGui::SetNextItemWidth(130.0f * s);
     if (ImGui::Combo("##historyRange", &historyRange_, ranges, 3)) RefreshHistory();
-
     const auto matches = [&](const AttemptRecord& record) {
-        if (historyOperation_ > 0
-            && static_cast<int>(record.question.operation) != historyOperation_ - 1) return false;
+        if (historySubject_ > 0 && static_cast<int>(record.question.subject) != historySubject_) return false;
+        if (historyTopic_ > 0 && record.question.topic != topicIds[historyTopic_]) return false;
         if (historyResult_ == 1 && !record.correct) return false;
         if (historyResult_ == 2 && record.correct) return false;
         return true;
@@ -1416,7 +1580,7 @@ void App::RenderHistory(const Layout& layout) {
         | ImGuiTableFlags_ScrollY, ImVec2(width, tableHeight))) {
         ImGui::TableSetupColumn(Text(T_Time));
         ImGui::TableSetupColumn(Text(T_Question));
-        ImGui::TableSetupColumn(Text(T_Digits));
+        ImGui::TableSetupColumn(Text(T_Topic));
         ImGui::TableSetupColumn(Text(T_YourAnswer));
         ImGui::TableSetupColumn(Text(T_Result));
         ImGui::TableSetupColumn(Text(T_FirstTry));
@@ -1430,8 +1594,7 @@ void App::RenderHistory(const Layout& layout) {
             ImGui::TableNextColumn(); ImGui::TextUnformatted(record.displayTime.c_str());
             ImGui::TableNextColumn(); ImGui::TextUnformatted(record.displayExpression.c_str());
             ImGui::TableNextColumn();
-            if (record.question.digits > 0) ImGui::Text("%d", record.question.digits);
-            else ImGui::TextDisabled("%s", Text(T_Dash));
+            ImGui::TextUnformatted(TopicLabel(record.question.subject, record.question.topic).c_str());
             ImGui::TableNextColumn(); ImGui::TextUnformatted(NumberText(record.givenAnswer).c_str());
             ImGui::TableNextColumn();
             ImGui::TextColored(record.correct ? palette_.correct : palette_.wrong, "%s",

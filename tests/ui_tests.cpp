@@ -14,6 +14,7 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#include <vector>
 
 #if defined(_WIN32)
 #define NOMINMAX
@@ -51,6 +52,33 @@ std::string WrongTwin(const smm::Question& question) {
     char text[64];
     std::snprintf(text, sizeof(text), "%.2f", question.answer + 1.0);
     return text;
+}
+
+// Decodes UTF-8 text into code points.
+std::vector<unsigned int> CodePoints(const std::string& text) {
+    std::vector<unsigned int> result;
+    for (std::size_t index = 0; index < text.size();) {
+        const unsigned char lead = static_cast<unsigned char>(text[index]);
+        unsigned int value = lead;
+        std::size_t length = 1;
+        if ((lead & 0xF8) == 0xF0) {
+            value = lead & 0x07u;
+            length = 4;
+        } else if ((lead & 0xF0) == 0xE0) {
+            value = lead & 0x0Fu;
+            length = 3;
+        } else if ((lead & 0xE0) == 0xC0) {
+            value = lead & 0x1Fu;
+            length = 2;
+        }
+        length = std::min(length, text.size() - index);
+        for (std::size_t offset = 1; offset < length; ++offset) {
+            value = (value << 6) | (static_cast<unsigned char>(text[index + offset]) & 0x3Fu);
+        }
+        result.push_back(value);
+        index += length;
+    }
+    return result;
 }
 
 bool HasWindow(const char* prefix) {
@@ -309,6 +337,45 @@ void RunChecks(Harness& h) {
     Check(app.TestSlotMin().y >= 64.0f * h.scale && app.TestSlotMax().y <= height - 76.0f * h.scale,
         "the answer field must sit between header and footer");
     Check(app.TestHeroSize() >= 34.0f * h.scale, "the question must stay readable");
+    Check(app.TestSlotMin().y > app.TestHeroCenter().y, "the answer box must sit under the question");
+    Check(std::fabs((app.TestSlotMin().x + app.TestSlotMax().x) * 0.5f - width * 0.5f) < 1.5f,
+        "the answer box must be centred");
+
+    // Every character the interface can print must really be in the fonts.
+    {
+        std::string missingBody;
+        for (int id = 0; id < static_cast<int>(smm::T_Count); ++id) {
+            for (smm::Language language : { smm::Language::English, smm::Language::Chinese }) {
+                smm::SetLanguage(language);
+                for (unsigned int code : CodePoints(smm::Text(static_cast<smm::TextId>(id)))) {
+                    if (code > 0x7F && !app.TestBodyHasGlyph(code) && missingBody.size() < 60) {
+                        missingBody += static_cast<char>(code < 0x80 ? code : '?');
+                        missingBody += " ";
+                    }
+                }
+            }
+        }
+        Check(missingBody.empty(), "the text font lacks characters: " + missingBody);
+        std::mt19937 random(99);
+        std::string missingHero;
+        for (int index = 0; index < smm::TopicCount(); ++index) {
+            smm::Question question;
+            smm::GenerateTopic(smm::Topic(index).subject, smm::Topic(index).id, 9, random, question);
+            for (unsigned int code : CodePoints(question.Expression())) {
+                if (!app.TestHeroHasGlyph(code) && missingHero.size() < 60) {
+                    missingHero += "U+";
+                    missingHero += std::to_string(code);
+                    missingHero += " ";
+                }
+            }
+        }
+        for (unsigned int code : CodePoints("\xC3\x97\xC3\xB7\xE2\x88\x9A\xC2\xB2=\xE2\x88\x92\xCF\x80")) {
+            if (!app.TestHeroHasGlyph(code) && missingHero.size() < 60) {
+                missingHero += "math U+" + std::to_string(code) + " ";
+            }
+        }
+        Check(missingHero.empty(), "the question font lacks characters: " + missingHero);
+    }
     ImGuiWindow* root = ImGui::FindWindowByName("SimpleMathRoot");
     Check(root != nullptr, "the main window must exist");
     if (root) {
@@ -448,6 +515,7 @@ void RunChecks(Harness& h) {
     Check(h.AnswerActive(), "closing the settings must return focus to the answer field");
 
     // A fixed digit count: the next question must have that many digits.
+    app.TestSetSubject(smm::Subject::Arithmetic, 0);
     app.TestSetDigits(3);
     h.Wait(0.3);
     h.Type(app.TestQuestion().AnswerText());
@@ -476,6 +544,7 @@ void RunChecks(Harness& h) {
 
     // A higher fixed difficulty brings decimals, irrational answers and
     // multi-term questions.
+    app.TestSetSubject(smm::Subject::Arithmetic, 0);
     app.TestSetDifficulty(4);
     bool sawDecimal = false;
     for (int index = 0; index < 60 && !sawDecimal; ++index) {
@@ -516,6 +585,22 @@ void RunChecks(Harness& h) {
     h.Shot("03e-circle");
     app.TestSetOperation(smm::Operation::Mixed);
 
+    // Subject topics: numbers and operators only, labelled with their subject.
+    for (smm::Subject subject : { smm::Subject::Physics, smm::Subject::Chemistry, smm::Subject::Circuits,
+        smm::Subject::Biology, smm::Subject::Computing }) {
+        app.TestSetSubject(subject, 0);
+        h.Wait(0.25);
+        h.Type(app.TestQuestion().AnswerText());
+        h.Wait(0.3);
+        const smm::Question topic = app.TestQuestion();
+        Check(topic.subject == subject && topic.topic >= 100, "the chosen subject must be asked");
+        Check(topic.Expression().find('=') == std::string::npos && topic.Expression() == topic.prompt,
+            "topic questions must show a numeric expression and no formula");
+        if (subject == smm::Subject::Physics) h.Shot("03f-physics");
+        if (subject == smm::Subject::Computing) h.Shot("03g-computing");
+    }
+    app.TestSetSubject(smm::Subject::Mixed, 0);
+
     // Dark theme with both kinds of feedback.
     app.TestSetDark(true);
     h.Frames(3);
@@ -527,6 +612,15 @@ void RunChecks(Harness& h) {
     h.Type(app.TestQuestion().AnswerText());
     h.Shot("12-dark-correct");
     app.TestSetDark(false);
+
+    // The interface follows the language setting at once.
+    app.TestSetLanguage(smm::Language::English);
+    h.Frames(3);
+    Check(app.TestLanguage() == smm::Language::English, "the language must switch to English");
+    h.Shot("14-english");
+    app.TestSetLanguage(smm::Language::Chinese);
+    h.Frames(3);
+    Check(app.TestLanguage() == smm::Language::Chinese, "the language must switch back to Chinese");
 
     // Smallest supported window.
     h.Wait(0.4);

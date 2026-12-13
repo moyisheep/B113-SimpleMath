@@ -1,5 +1,6 @@
 #include "Database.h"
 #include "Strings.h"
+#include "Topics.h"
 #include "Training.h"
 
 #include <algorithm>
@@ -7,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <set>
 #include <sstream>
 #include <string>
@@ -15,11 +17,15 @@ namespace {
 
 int failures = 0;
 
+// A failing generator can fail thousands of times the same way; print a few
+// examples of each message and count them all.
 void Check(bool condition, const std::string& message) {
-    if (!condition) {
-        ++failures;
-        std::cerr << "[失败] " << message << '\n';
-    }
+    if (condition) return;
+    ++failures;
+    static std::map<std::string, int> printed;
+    const int seen = ++printed[message.substr(0, message.find(": ")) == message
+        ? message : message.substr(0, message.find(": "))];
+    if (seen <= 2) std::cerr << "[失败] " << message << '\n';
 }
 
 int DigitCount(long long value) {
@@ -35,6 +41,8 @@ int DigitCount(long long value) {
 smm::Question MakeQuestion(int left, int right, double answer, int difficulty, int digits,
     smm::Operation operation) {
     smm::Question question;
+    question.subject = smm::Subject::Arithmetic;
+    question.topic = static_cast<int>(operation);
     question.left = left;
     question.right = right;
     question.answer = answer;
@@ -83,7 +91,9 @@ void CheckShape(const smm::Question& question, int size) {
         Check(question.answer == expected && std::floor(expected) == expected, "整数答案必须精确");
     } else {
         Check(std::fabs(question.answer - expected) <= 1e-9, "非整数答案数值错误");
-        Check(smm::Accepts(question, expected + 0.009) && !smm::Accepts(question, expected + 0.02),
+        const double tolerance = smm::AnswerTolerance(expected);
+        Check(smm::Accepts(question, expected + tolerance * 0.9)
+            && !smm::Accepts(question, expected + tolerance * 2),
             "非整数答案应在误差范围内判对");
     }
     switch (question.operation) {
@@ -125,7 +135,7 @@ void CheckShape(const smm::Question& question, int size) {
         break;
     case smm::Operation::Sequence: {
         const std::size_t count = question.terms.size();
-        Check(count >= 3 && count <= 5 && question.operators.size() + 1 == count, "多步运算项数错误");
+        Check(count >= 3 && count <= 6 && question.operators.size() + 1 == count, "多步运算项数错误");
         Check(question.answer >= 0 && question.exact, "多步运算结果应为非负整数");
         Check(question.Expression().find(' ') != std::string::npos, "多步运算表达式应包含运算符");
         break;
@@ -148,10 +158,13 @@ void TestQuestions() {
             for (int digits = 0; digits <= smm::kMaxDigits; ++digits) {
                 const int size = std::min(digits > 0 ? digits : smm::LadderDigits(difficulty),
                     smm::MaxDigits(kind));
+                const int expectedDifficulty = digits > 0 ? smm::DifficultyForDigits(size) : difficulty;
                 for (int index = 0; index < 60; ++index) {
                     const smm::Question question = generator.Generate(kind, difficulty, digits);
                     Check(question.operation == kind, "题目运算类型不匹配");
-                    Check(question.difficulty == difficulty, "题目难度不匹配");
+                    Check(question.subject == smm::Subject::Arithmetic && question.topic == operation,
+                        "算术题应标记为算术学科和对应题型");
+                    Check(question.difficulty == expectedDifficulty, "题目难度不匹配");
                     Check(question.digits == size, "题目位数与设定不符");
                     Check(question.answer >= 0, "答案不能为负数");
                     Check(!question.Expression().empty(), "题目表达式不能为空");
@@ -171,21 +184,81 @@ void TestQuestions() {
     }
 }
 
+// Subject topics: numbers and operators only, an answer that can be typed,
+// and every difficulty from the topic's minimum upward.
+void TestTopics() {
+    std::mt19937 random(20261213);
+    std::set<std::string> keys;
+    std::set<int> ids;
+    for (int index = 0; index < smm::TopicCount(); ++index) {
+        const smm::TopicInfo& info = smm::Topic(index);
+        Check(smm::FindTopic(info.id) == &info, "题型应能按编号查到");
+        Check(keys.insert(info.key).second, "题型标识不能重复: " + std::string(info.key));
+        Check(ids.insert(info.id).second, "题型编号不能重复");
+        Check(info.minDifficulty >= 1 && info.minDifficulty <= smm::kMaxDifficulty, "题型起始难度越界");
+        Check(std::string(smm::TopicKey(info.id)) == info.key, "题型标识应与编号对应");
+        Check(smm::TopicSubject(info.id) == info.subject, "题型应属于声明的学科");
+        Check(std::string(smm::TopicTitle(info.id)).size() > 0, "题型应有名称");
+        for (int difficulty = 1; difficulty <= smm::kMaxDifficulty; ++difficulty) {
+            for (int round = 0; round < 40; ++round) {
+                smm::Question question;
+                smm::GenerateTopic(info.subject, info.id, difficulty, random, question);
+                const std::string text = question.Expression();
+                Check(question.topic == info.id && question.subject == info.subject, "生成的题型不符");
+                Check(question.difficulty == std::max(difficulty, info.minDifficulty), "题型难度不符");
+                Check(!text.empty() && text == question.prompt, "学科题应使用数字算式");
+                Check(text.find('=') == std::string::npos, "题目里不能出现等号或公式: " + text);
+                Check(std::isfinite(question.answer) && question.answer >= 0.01,
+                    "答案必须有限且不为零: " + text + " -> " + question.AnswerText());
+                Check(question.exact == (std::floor(question.answer) == question.answer), "整数标记错误");
+                // What the interface shows as the expected answer must be accepted.
+                Check(smm::Accepts(question, std::strtod(question.AnswerText().c_str(), nullptr)),
+                    "显示的标准答案应被判对: " + text + " -> " + question.AnswerText());
+                if (!question.exact) {
+                    const double typed = std::round(question.answer * 100.0) / 100.0;
+                    Check(smm::Accepts(question, typed), "保留两位小数应被判对: " + text);
+                }
+            }
+        }
+    }
+    Check(smm::TopicCount() >= 60, "题库应包含全部学科题型");
+    Check(smm::FirstTopicOf(smm::Subject::Arithmetic) == -1, "算术没有学科题型条目");
+    for (int index = 2; index <= smm::kSubjectCount; ++index) {
+        const auto subject = static_cast<smm::Subject>(index);
+        Check(smm::TopicsInSubject(subject) >= 6, "每个学科至少六个题型");
+        Check(smm::LowestDifficulty(subject) >= 1 && smm::LowestDifficulty(subject) <= 3,
+            "每个学科从低难度开始");
+    }
+
+    // The subject of a question is the one that was asked for.
+    smm::QuestionGenerator generator(7);
+    for (int index = 1; index <= smm::kSubjectCount; ++index) {
+        const auto subject = static_cast<smm::Subject>(index);
+        for (int round = 0; round < 30; ++round) {
+            const smm::Question question = generator.Generate(subject, 0, 6, 0);
+            Check(question.subject == subject, "题目学科不符");
+            Check(question.topic >= 100 || subject == smm::Subject::Arithmetic, "学科题应带题型编号");
+        }
+    }
+    // A level that is too low still gets a question, at the topic's minimum.
+    for (int round = 0; round < 30; ++round) {
+        const smm::Question question = generator.Generate(smm::Subject::Chemistry, 0, 1, 0);
+        Check(question.topic >= 100 && question.difficulty >= 2, "低难度时应从该学科最简单的题型开始");
+    }
+}
+
 void TestProgression() {
-    Check(smm::XpForLevel(1) == 0 && smm::XpForLevel(2) == 100, "等级经验门槛错误");
-    Check(smm::GetLevelInfo(0).level == 1, "零经验应为一级");
-    Check(smm::GetLevelInfo(100).level == 2, "100 经验应升到二级");
-    Check(smm::GetLevelInfo(300).level == 3, "300 经验应升到三级");
-    Check(std::fabs(smm::GetLevelInfo(150).Fraction() - 0.25f) < 0.0001f, "等级进度错误");
-    Check(smm::DifficultyCap(1) == 2 && smm::DifficultyCap(2) == 2, "一二级应开放到难度二");
-    Check(smm::DifficultyCap(3) == 3 && smm::DifficultyCap(5) == 3, "三到五级应开放到难度三");
-    Check(smm::DifficultyCap(6) == 4 && smm::DifficultyCap(9) == 4, "六级应开放到难度四");
-    Check(smm::DifficultyCap(10) == 5 && smm::DifficultyCap(14) == 5, "十级应开放到难度五");
-    Check(smm::DifficultyCap(15) == 6 && smm::DifficultyCap(20) == 6, "十五级应开放到难度六");
-    Check(smm::DifficultyCap(21) == 7 && smm::DifficultyCap(27) == 7, "二十一级应开放到难度七");
-    Check(smm::DifficultyCap(28) == 8 && smm::DifficultyCap(999) == 8, "二十八级应开放全部难度");
-    Check(smm::LadderDigits(1) == 1 && smm::LadderDigits(8) == 6, "难度阶梯位数错误");
-    Check(smm::CarryBias(1) == 0.0 && smm::CarryBias(8) == 1.0, "难度进位偏向错误");
+    Check(smm::XpForLevel(1) == 0 && smm::XpForLevel(2) == 100 && smm::XpForLevel(3) == 240,
+        "等级经验门槛错误");
+    Check(smm::XpForLevel(10) == 2340 && smm::XpForLevel(20) == 8740 && smm::XpForLevel(100) == 203940,
+        "长期等级门槛错误");
+    Check(smm::GetLevelInfo(0).level == 1 && smm::GetLevelInfo(99).level == 1, "零经验应为一级");
+    Check(smm::GetLevelInfo(100).level == 2 && smm::GetLevelInfo(239).level == 2
+        && smm::GetLevelInfo(240).level == 3, "升级门槛错误");
+    Check(std::fabs(smm::GetLevelInfo(135).Fraction() - 0.25f) < 0.0001f, "等级进度错误");
+    Check(smm::GetLevelInfo(100000000).level == 999, "等级上限错误");
+    Check(smm::LadderDigits(1) == 1 && smm::LadderDigits(10) == 6, "难度阶梯位数错误");
+    Check(smm::CarryBias(1) == 0.0 && smm::CarryBias(10) == 1.0, "难度进位偏向错误");
     Check(smm::DifficultyForDigits(1) == 1 && smm::DifficultyForDigits(6) == 7, "位数对应难度错误");
     Check(smm::MaxDigits(smm::Operation::Addition) == 6 && smm::MaxDigits(smm::Operation::Multiplication) == 5
         && smm::MaxDigits(smm::Operation::Square) == 4, "各题型位数上限错误");
@@ -194,13 +267,15 @@ void TestProgression() {
     smm::SetLanguage(smm::Language::English);
     Check(std::string(smm::EvolutionName(1)) == "First steps", "英文等级称谓错误");
     Check(std::string(smm::OperationName(smm::Operation::Sequence)) == "Multi-step", "英文题型名称错误");
+    Check(std::string(smm::SubjectName(smm::Subject::Physics)) == "Physics", "英文学科名称错误");
     smm::SetLanguage(smm::Language::Chinese);
 }
 
 void TestRetryAndContinuous() {
     smm::TrainingSettings settings;
     settings.mode = smm::TrainingMode::Continuous;
-    settings.operation = smm::Operation::Addition;
+    settings.subject = smm::Subject::Arithmetic;
+    settings.topic = static_cast<int>(smm::Operation::Addition);
     settings.difficulty = 1;
     smm::TrainingSession session;
     session.Start(settings);
@@ -220,29 +295,23 @@ void TestRetryAndContinuous() {
     Check(session.currentQuestion().Expression() != original || session.currentQuestion().left != 0,
         "答对后应能进入下一题");
 
-    // Experience: base 8 at difficulty 1, +3 only when the answer was fast.
+    // Experience: base 7 at difficulty 1, +3 only when the answer was fast.
     session.Start(settings);
-    Check(session.SubmitAnswer(session.currentQuestion().answer, 10.0).xpGained == 8,
+    Check(session.SubmitAnswer(session.currentQuestion().answer, 10.0).xpGained == 7,
         "慢答只应获得难度基础经验");
     session.Start(settings);
-    Check(session.SubmitAnswer(session.currentQuestion().answer, 2.0).xpGained == 11,
+    Check(session.SubmitAnswer(session.currentQuestion().answer, 2.0).xpGained == 10,
         "快答应额外获得速度奖励");
 
     // Continuous training never ends by question count and raises difficulty.
     session.Start(settings);
-    session.SetDifficultyCap(2);
-    for (int index = 0; index < 30; ++index) {
-        session.SubmitAnswer(session.currentQuestion().answer, 3.0);
+    for (int index = 0; index < 12; ++index) {
+        session.SubmitAnswer(session.currentQuestion().answer, 1.0);
         session.Advance();
     }
     Check(session.active() && !session.finished(), "连续训练不能按题数结算");
-    Check(session.currentDifficulty() == 2, "智能难度应受等级上限约束，实际="
+    Check(session.currentDifficulty() > 2, "持续快答难度应上升，实际="
         + std::to_string(session.currentDifficulty()));
-    session.SetDifficultyCap(5);
-    session.SubmitAnswer(session.currentQuestion().answer, 3.0);
-    session.Advance();
-    Check(session.currentDifficulty() > 2, "上限提高后难度应继续上升");
-    session.SetDifficultyCap(smm::kMaxDifficulty);
     for (int index = 0; index < 80; ++index) {
         session.SubmitAnswer(session.currentQuestion().answer, 1.0);
         session.Advance();
@@ -252,15 +321,17 @@ void TestRetryAndContinuous() {
 
     // A fixed digit count replaces the ladder.
     session.SetDigits(3);
+    session.Advance();
     Check(session.settings().mode == smm::TrainingMode::Fixed
         && session.currentDifficulty() == smm::DifficultyForDigits(3), "固定位数应切换为固定难度");
-    session.Advance();
     Check(session.currentQuestion().digits == 3, "固定位数后题目应为三位数");
     session.SetDigits(0);
+    session.Advance();
     Check(session.currentDifficulty() == smm::kMaxDifficulty
         && session.settings().mode == smm::TrainingMode::Continuous,
         "取消固定位数应回到原来的智能难度");
     session.SetDifficulty(4);
+    session.Advance();
     Check(session.settings().mode == smm::TrainingMode::Fixed && session.currentDifficulty() == 4,
         "固定难度应能设置");
     session.EnableAdaptive();
@@ -268,6 +339,91 @@ void TestRetryAndContinuous() {
     session.SetOperation(smm::Operation::SquareRoot);
     session.Advance();
     Check(session.currentQuestion().operation == smm::Operation::SquareRoot, "题型应从下一题切换");
+}
+
+// Smart difficulty keeps a separate skill for every subject, and mixed
+// practice draws from all of them: no level ever locks a subject or a level.
+void TestMixedSubjects() {
+    smm::TrainingSettings settings;
+    settings.mode = smm::TrainingMode::Continuous;
+    settings.subject = smm::Subject::Mixed;
+    settings.difficulty = 3;
+    smm::TrainingSession session;
+    session.Start(settings);
+    std::set<int> seen;
+    for (int index = 0; index < 3000; ++index) {
+        session.SubmitAnswer(session.currentQuestion().answer, 1.0);
+        session.Advance();
+        const smm::Question& question = session.currentQuestion();
+        seen.insert(static_cast<int>(question.subject));
+        Check(question.difficulty >= 1 && question.difficulty <= smm::kMaxDifficulty, "难度越界");
+    }
+    Check(static_cast<int>(seen.size()) == smm::kSubjectCount, "综合练习应覆盖全部学科，实际="
+        + std::to_string(seen.size()));
+    // Fast answers raise every subject's skill, and none stays behind.
+    for (int index = 1; index <= smm::kSubjectCount; ++index) {
+        Check(session.Skill(static_cast<smm::Subject>(index)) > 6.0,
+            "持续快答应能提高每个学科的能力");
+    }
+
+    // A wrong answer lowers only the skill of the subject it belongs to.
+    const smm::Question question = session.currentQuestion();
+    const double before = session.Skill(question.subject);
+    session.SubmitAnswer(question.answer + 1, 2.0);
+    Check(session.Skill(question.subject) < before, "答错应降低该学科的能力");
+    for (int index = 1; index <= smm::kSubjectCount; ++index) {
+        const auto subject = static_cast<smm::Subject>(index);
+        if (subject != question.subject) {
+            Check(session.Skill(subject) >= 6.0, "其他学科的能力不应受影响");
+        }
+    }
+
+    // A subject chosen directly is asked at once.
+    session.SubmitAnswer(session.currentQuestion().answer, 1.0);
+    session.SetSubject(smm::Subject::Computing, 0);
+    session.Advance();
+    Check(session.currentQuestion().subject == smm::Subject::Computing, "直接选择的学科应立即出题");
+}
+
+// A question missed on the first try comes back on its own, a few questions
+// later, exactly once, and never when the replay is switched off.
+void TestReplay() {
+    smm::TrainingSettings settings;
+    settings.mode = smm::TrainingMode::Continuous;
+    settings.subject = smm::Subject::Arithmetic;
+    settings.topic = static_cast<int>(smm::Operation::Addition);
+    settings.difficulty = 1;
+    smm::TrainingSession session;
+    session.Start(settings);
+    session.EnableReplay(true);
+    const std::string missed = session.currentQuestion().Expression();
+    session.SubmitAnswer(session.currentQuestion().answer + 1, 2.0);
+    Check(session.lastAttempt().firstTry, "第一次答错仍记为首答");
+    session.SubmitAnswer(session.currentQuestion().answer, 2.0);
+    int seen = 0;
+    for (int index = 0; index < 300; ++index) {
+        session.Advance();
+        const bool replay = session.IsReplay();
+        if (replay) {
+            Check(session.currentQuestion().Expression() == missed, "回练的应是之前答错的题");
+            Check(index >= 2, "回练不应紧跟在答错之后");
+            ++seen;
+        }
+        session.SubmitAnswer(session.currentQuestion().answer, 1.0);
+    }
+    Check(seen == 1, "同一道错题只回练一次，实际=" + std::to_string(seen));
+
+    session.Start(settings);
+    session.EnableReplay(false);
+    session.SubmitAnswer(session.currentQuestion().answer + 1, 2.0);
+    session.SubmitAnswer(session.currentQuestion().answer, 2.0);
+    seen = 0;
+    for (int index = 0; index < 300; ++index) {
+        session.Advance();
+        if (session.IsReplay()) ++seen;
+        session.SubmitAnswer(session.currentQuestion().answer, 1.0);
+    }
+    Check(seen == 0, "关闭错题回练后不应回练");
 }
 
 void TestDatabase() {
@@ -284,7 +440,8 @@ void TestDatabase() {
         Check(database.Open(path.string()), "数据库应能创建");
         smm::TrainingSettings settings;
         settings.mode = smm::TrainingMode::Continuous;
-        settings.operation = smm::Operation::Addition;
+        settings.subject = smm::Subject::Arithmetic;
+        settings.topic = static_cast<int>(smm::Operation::Addition);
         Check(database.BeginSession(settings), "连续训练记录应能创建");
         for (int index = 0; index < 5; ++index) {
             smm::Attempt attempt;
@@ -320,7 +477,7 @@ void TestDatabase() {
         retry.elapsedSeconds = 1.0;
         retry.xpDelta = 6;
         Check(database.SaveAttempt(retry, 6, 1), "重试答对应能保存");
-        // Same operation and difficulty, different digit count: its own group.
+        // Same topic and difficulty, different digit count: one group.
         smm::Attempt wide;
         wide.eventId = 202;
         wide.question = MakeQuestion(12, 13, 25, 1, 2, smm::Operation::Addition);
@@ -335,19 +492,21 @@ void TestDatabase() {
         Check(stats.firstTryCorrect == 6, "首答答对计数错误");
         Check(std::fabs(stats.averageSeconds - 3.5) < 0.0001 && stats.medianSamples == 6,
             "首答中位耗时应为三点五秒");
-        Check(stats.operations.size() == 3, "应按题型、难度和位数分组");
-        if (stats.operations.size() == 3) {
-            const smm::OperationStat& addition = stats.operations.front();
-            Check(addition.operation == smm::Operation::Addition && addition.difficulty == 1
-                && addition.digits == 1, "一位数加法应排在最前");
-            Check(addition.samples == 5 && addition.recentSamples == 5, "专项样本数错误");
-            Check(std::fabs(addition.medianSeconds - 3.0) < 0.0001, "专项中位数错误");
-            const smm::OperationStat& subtraction = stats.operations.back();
-            Check(subtraction.firstTry == 1 && subtraction.firstTryCorrect == 0 && subtraction.samples == 0,
-                "重试答对不应计入首答专项");
+        Check(stats.topics.size() == 2, "应按学科、题型和难度分组");
+        if (stats.topics.size() == 2) {
+            const smm::TopicStat& addition = stats.topics.front();
+            Check(addition.subject == smm::Subject::Arithmetic
+                && addition.topic == static_cast<int>(smm::Operation::Addition)
+                && addition.difficulty == 1, "一位数加法应排在最前");
+            Check(addition.samples == 6 && addition.recentSamples == 6, "专项样本数错误");
+            Check(std::fabs(addition.medianSeconds - 3.5) < 0.0001, "专项中位数错误");
+            const smm::TopicStat& subtraction = stats.topics.back();
+            Check(subtraction.topic == static_cast<int>(smm::Operation::Subtraction)
+                && subtraction.firstTry == 1 && subtraction.firstTryCorrect == 0
+                && subtraction.samples == 0, "重试答对不应计入首答专项");
         }
         Check(stats.week.size() == 7, "应给出最近七天");
-        Check(stats.dailyStreak == 1, "今天有练习时连续天数应为一天");
+        Check(stats.totalDays == 1 && stats.longestStreak == 1, "今天有练习时累计天数应为一天");
         const auto recent = database.LoadRecentAttempts(10);
         Check(recent.size() == 8 && recent.front().question.digits == 2, "历史记录应带回位数");
         Check(database.GetSetting("difficulty", 1) == 1, "设置应返回默认值");
@@ -389,6 +548,62 @@ void TestDatabase() {
         if (stats.recentSessions.size() == 2) {
             Check(stats.recentSessions.front().answered == 1, "中断的训练汇总应被修复");
         }
+    }
+    std::filesystem::remove(path);
+    std::filesystem::remove(wal);
+    std::filesystem::remove(shm);
+}
+
+// A question from a subject topic keeps its expression, subject and topic.
+void TestTopicStorage() {
+    const auto directory = std::filesystem::current_path() / "core-test";
+    std::filesystem::create_directories(directory);
+    const auto path = directory / "simple_math_topic_tests.db";
+    const auto wal = std::filesystem::path(path.string() + "-wal");
+    const auto shm = std::filesystem::path(path.string() + "-shm");
+    std::filesystem::remove(path);
+    std::filesystem::remove(wal);
+    std::filesystem::remove(shm);
+    {
+        smm::Database database;
+        Check(database.Open(path.string()), "学科题数据库应能创建");
+        smm::TrainingSettings settings;
+        settings.subject = smm::Subject::Physics;
+        Check(database.BeginSession(settings), "学科题训练应能创建");
+        smm::Attempt attempt;
+        attempt.eventId = 1;
+        attempt.question.subject = smm::Subject::Physics;
+        attempt.question.topic = 110;
+        attempt.question.difficulty = 4;
+        attempt.question.prompt = u8"72 ÷ 3.6";
+        attempt.question.answer = 20.0;
+        attempt.question.exact = true;
+        attempt.givenAnswer = 25.0;
+        attempt.correct = false;
+        attempt.firstTry = true;
+        attempt.elapsedSeconds = 3.0;
+        Check(database.SaveAttempt(attempt, 0, 0), "学科题记录应能保存");
+
+        const auto recent = database.LoadRecentAttempts(10);
+        Check(recent.size() == 1, "学科题记录应能读回");
+        if (recent.size() == 1) {
+            const smm::AttemptRecord& record = recent.front();
+            Check(record.question.subject == smm::Subject::Physics && record.question.topic == 110,
+                "学科与题型应原样读回");
+            Check(record.question.Expression() == u8"72 ÷ 3.6" && !record.storedExpression.empty(),
+                "学科题算式应原样读回");
+            Check(record.question.difficulty == 4 && record.question.answer == 20.0,
+                "难度与答案应原样读回");
+        }
+        const auto stats = database.LoadStatistics();
+        Check(stats.topics.size() == 1, "学科题应有独立的统计分组");
+        if (stats.topics.size() == 1) {
+            Check(stats.topics.front().topic == 110 && stats.topics.front().answered == 1
+                && stats.topics.front().firstTryCorrect == 0, "学科题统计分组错误");
+        }
+        const auto review = database.LoadReviewQuestions(10);
+        Check(review.size() == 1 && review.front().topic == 110
+            && review.front().Expression() == u8"72 ÷ 3.6", "错题重练应带回学科题原题");
     }
     std::filesystem::remove(path);
     std::filesystem::remove(wal);
@@ -523,14 +738,39 @@ void TestGlyphCoverage() {
     Check(missing.empty(), "字体字符集缺少界面用到的字符（运行 tools/gen_glyphs.py 重新生成）: " + missing);
 }
 
+// Prints one example of every topic at three difficulties: a quick look at
+// what the trainer asks, without opening the window.
+void DumpTopics() {
+    std::mt19937 random(12345);
+    for (int index = 0; index < smm::TopicCount(); ++index) {
+        const smm::TopicInfo& info = smm::Topic(index);
+        std::cout << smm::SubjectKey(info.subject) << " / " << info.key << " (min "
+            << info.minDifficulty << ")" << std::endl;
+        for (int difficulty : { 1, 5, 9 }) {
+            smm::Question question;
+            smm::GenerateTopic(info.subject, info.id, difficulty, random, question);
+            std::cout << "    d" << question.difficulty << "  " << question.Expression()
+                << "  =  " << question.AnswerText() << std::endl;
+        }
+    }
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     smm::SetLanguage(smm::Language::Chinese);
+    if (argc > 1 && std::string(argv[1]) == "dump") {
+        DumpTopics();
+        return 0;
+    }
     TestQuestions();
+    TestTopics();
     TestProgression();
     TestRetryAndContinuous();
+    TestMixedSubjects();
+    TestReplay();
     TestDatabase();
+    TestTopicStorage();
     TestDecimalStorage();
     TestDatabaseMigration();
     TestGlyphCoverage();
@@ -538,6 +778,6 @@ int main() {
         std::cerr << failures << " 项核心测试失败\n";
         return 1;
     }
-    std::cout << "全部核心测试通过：八级难度、位数选择、错题重试、成长、统计与数据库修复。\n";
+    std::cout << "全部核心测试通过：十级难度、学科题库、位数选择、错题重试、成长、统计与数据库修复。\n";
     return 0;
 }

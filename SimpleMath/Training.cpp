@@ -102,9 +102,25 @@ void BiasedDifference(std::mt19937& random, int digits, double bias, int& first,
 // Pi to the precision a double holds.
 constexpr double kPi = 3.14159265358979323846;
 
+double AnswerTolerance(double answer) {
+    // A hair above the limit, so a value that is exactly halfway between two
+    // hundredths (0.625 typed as 0.63) is not lost to rounding in the last bit.
+    return (std::fabs(answer) < 1.0 ? kAnswerTolerance * 0.5 : kAnswerTolerance) + 1e-9;
+}
+
 bool Accepts(const Question& question, double given) {
     if (question.exact) return given == question.answer;
-    return std::fabs(given - question.answer) <= kAnswerTolerance;
+    return std::fabs(given - question.answer) <= AnswerTolerance(question.answer);
+}
+
+double FastLimit(const Question& question) {
+    const TopicInfo* info = FindTopic(question.topic);
+    return 1.5 + 1.2 * question.difficulty + (info ? info->extraSeconds : 0.0);
+}
+
+double SteadyLimit(const Question& question) {
+    const TopicInfo* info = FindTopic(question.topic);
+    return 3.5 + 2.0 * question.difficulty + 2.0 * (info ? info->extraSeconds : 0.0);
 }
 
 const char* OperationSymbol(Operation operation) {
@@ -143,7 +159,12 @@ std::string Question::HintText() const {
     return text;
 }
 
+const char* Question::Title() const {
+    return TopicTitle(topic);
+}
+
 std::string Question::Expression() const {
+    if (!prompt.empty()) return prompt;
     if (operation == Operation::Square) return std::to_string(left) + u8"²";
     if (operation == Operation::SquareRoot) return u8"√" + std::to_string(left);
     if (operation == Operation::Percentage) {
@@ -175,7 +196,10 @@ Question QuestionGenerator::Generate(Operation operation, int difficulty, int di
 
     Question question;
     question.operation = operation;
-    question.difficulty = difficulty;
+    question.subject = Subject::Arithmetic;
+    question.topic = static_cast<int>(operation);
+    // A fixed digit count is a difficulty of its own.
+    question.difficulty = digits > 0 ? DifficultyForDigits(size) : difficulty;
     question.digits = size;
 
     switch (operation) {
@@ -202,7 +226,10 @@ Question QuestionGenerator::Generate(Operation operation, int difficulty, int di
             // A division that does not come out even: the answer is a decimal.
             static const int divisors[] = { 2, 4, 5, 8, 10, 20, 25 };
             question.right = divisors[RandomInt(random_, 0, 6)];
-            question.left = BiasedNumber(random_, size + 1, bias, 1);
+            // Keep it a real fraction: a whole answer belongs to the exact kind.
+            do {
+                question.left = BiasedNumber(random_, size + 1, bias, 1);
+            } while (question.left % question.right == 0);
             question.answer = static_cast<double>(question.left) / question.right;
             question.exact = false;
             return question;
@@ -264,7 +291,8 @@ Question QuestionGenerator::Generate(Operation operation, int difficulty, int di
         return question;
     }
     case Operation::Sequence: {
-        const int count = 3 + (difficulty >= 3 ? 1 : 0) + (difficulty >= 6 ? 1 : 0);
+        const int count = 3 + (difficulty >= 3 ? 1 : 0) + (difficulty >= 6 ? 1 : 0)
+            + (difficulty >= 9 ? 1 : 0);
         const int termDigits = std::max(1, size - 1);
         const bool allowMultiply = difficulty >= 5;
         for (int attempt = 0; attempt < 60; ++attempt) {
@@ -328,17 +356,38 @@ Question QuestionGenerator::Generate(Operation operation, int difficulty, int di
     }
 }
 
+Question QuestionGenerator::Generate(Subject subject, int topic, int difficulty, int digits) {
+    if (subject == Subject::Arithmetic) {
+        const Operation operation = topic >= 1 && topic <= kOperationCount
+            ? static_cast<Operation>(topic) : Operation::Mixed;
+        return Generate(operation, difficulty, digits);
+    }
+    Question question;
+    GenerateTopic(subject, topic, difficulty, random_, question);
+    return question;
+}
+
 void TrainingSession::Reset(const TrainingSettings& settings) {
     settings_ = settings;
     settings_.difficulty = ClampDifficulty(settings_.difficulty);
     settings_.digits = std::max(0, std::min(kMaxDigits, settings_.digits));
     settings_.questionCount = std::max(1, settings_.questionCount);
     settings_.sprintSeconds = std::max(10, settings_.sprintSeconds);
-    reviewQuestions_.clear();
+    if (settings_.topic >= 1 && settings_.topic <= kOperationCount) {
+        settings_.subject = Subject::Arithmetic; // an arithmetic operation was chosen
+    }
     attempts_.clear();
-    reviewIndex_ = 0;
+    replay_.clear();
+    previousPrompt_.clear();
+    currentIsReplay_ = false;
+    sinceReplay_ = 100;
     ladderDifficulty_ = settings_.difficulty;
-    adaptiveSkill_ = static_cast<double>(ladderDifficulty_);
+    // Every subject starts at the chosen difficulty, but never below what it
+    // has to offer.
+    for (int index = 1; index <= kSubjectCount; ++index) {
+        const Subject subject = static_cast<Subject>(index);
+        skill_[index] = std::clamp(settings_.difficulty, LowestDifficulty(subject), kMaxDifficulty);
+    }
     currentDifficulty_ = ladderDifficulty_;
     answered_ = 0;
     correct_ = 0;
@@ -350,36 +399,79 @@ void TrainingSession::Reset(const TrainingSettings& settings) {
     xpDelta_ = 0;
     active_ = true;
     finished_ = false;
-    review_ = false;
 }
 
 void TrainingSession::Start(const TrainingSettings& settings) {
     Reset(settings);
-    if (settings_.digits > 0) {
-        // A fixed digit count replaces the ladder: fixed difficulty, no adaptation.
-        settings_.mode = TrainingMode::Fixed;
-        currentDifficulty_ = DifficultyForDigits(settings_.digits);
-        settings_.difficulty = currentDifficulty_;
-        adaptiveSkill_ = currentDifficulty_;
-    }
-    currentQuestion_ = generator_.Generate(settings_.operation, currentDifficulty_, settings_.digits);
+    // A fixed digit count replaces the ladder: fixed difficulty, no adaptation.
+    if (settings_.digits > 0) settings_.mode = TrainingMode::Fixed;
+    GenerateNext();
 }
 
-void TrainingSession::StartReview(const std::vector<Question>& questions) {
-    TrainingSettings settings;
-    settings.mode = TrainingMode::Review;
-    settings.operation = Operation::Mixed;
-    settings.questionCount = static_cast<int>(questions.size());
-    Reset(settings);
-    review_ = true;
-    reviewQuestions_ = questions;
-    if (reviewQuestions_.empty()) {
-        active_ = false;
-        finished_ = true;
-        return;
+void TrainingSession::GenerateNext() {
+    Subject subject = settings_.subject;
+    int topic = settings_.topic;
+    if (topic >= 1 && topic <= kOperationCount) {
+        subject = Subject::Arithmetic;
+    } else if (topic >= 100) {
+        subject = TopicSubject(topic);
+    } else if (subject == Subject::Mixed) {
+        subject = PickSubject(Subject::Mixed, generator_.random());
     }
-    currentQuestion_ = reviewQuestions_.front();
+
+    ++sinceReplay_;
+    if (replayEnabled_ && sinceReplay_ >= 3 && !replay_.empty()
+        && Chance(generator_.random(), 0.15)) {
+        // A question that was missed comes back, as if it were new. Only one
+        // of the subject being practised: a chosen subject stays chosen.
+        const auto found = std::find_if(replay_.begin(), replay_.end(),
+            [&](const Question& queued) { return queued.subject == subject && (topic == 0 || queued.topic == topic); });
+        if (found != replay_.end()) {
+            currentQuestion_ = *found;
+            replay_.erase(found);
+            currentQuestion_.retryCount = 0;
+            currentIsReplay_ = true;
+            sinceReplay_ = 0;
+            previousPrompt_ = currentQuestion_.Expression();
+            currentDifficulty_ = currentQuestion_.difficulty;
+            return;
+        }
+    }
+    currentIsReplay_ = false;
+    int difficulty = settings_.difficulty;
+    if (settings_.mode == TrainingMode::Continuous) {
+        difficulty = std::clamp(static_cast<int>(std::lround(skill_[static_cast<int>(subject)])),
+            1, kMaxDifficulty);
+    }
+    // The same question twice in a row is no practice.
+    const std::string previous = previousPrompt_;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        currentQuestion_ = generator_.Generate(subject, topic, difficulty, settings_.digits);
+        if (previous.empty() || currentQuestion_.Expression() != previous) break;
+    }
+    previousPrompt_ = currentQuestion_.Expression();
     currentDifficulty_ = currentQuestion_.difficulty;
+}
+
+void TrainingSession::EnableReplay(bool enabled) {
+    replayEnabled_ = enabled;
+    if (!enabled) replay_.clear();
+}
+
+void TrainingSession::OfferReplay(const Question& question) {
+    if (!replayEnabled_) return;
+    const std::string expression = question.Expression();
+    for (const Question& queued : replay_) {
+        if (queued.Expression() == expression) return;
+    }
+    replay_.push_back(question);
+    if (replay_.size() > 15) replay_.pop_front();
+    // A few questions pass before it comes back.
+    sinceReplay_ = 0;
+}
+
+void TrainingSession::SeedReplay(const std::vector<Question>& questions) {
+    for (const Question& question : questions) OfferReplay(question);
 }
 
 AnswerResult TrainingSession::SubmitAnswer(double answer, double elapsedSeconds) {
@@ -402,22 +494,21 @@ AnswerResult TrainingSession::SubmitAnswer(double answer, double elapsedSeconds)
         ++streak_;
         bestStreak_ = std::max(bestStreak_, streak_);
         const int baseXp = settings_.mode == TrainingMode::Continuous || settings_.mode == TrainingMode::Fixed
-            ? 4 + currentQuestion_.difficulty * 4
+            ? 4 + currentQuestion_.difficulty * 3
             : 6 + currentQuestion_.difficulty * 3;
         const int comboXp = firstTry ? std::min(5, streak_ / 3) * 2 : 0;
-        // Harder questions deserve more time before they count as fast.
-        const int speedXp = firstTry
-            && elapsedSeconds <= 1.5 + 1.2 * currentQuestion_.difficulty ? 3 : 0;
+        // Harder and longer questions deserve more time before they count as fast.
+        const int speedXp = firstTry && elapsedSeconds <= FastLimit(currentQuestion_) ? 3 : 0;
         result.xpGained = firstTry ? baseXp + comboXp + speedXp
             : std::max(2, baseXp / 2);
         result.xpDelta = result.xpGained;
         xpEarned_ += result.xpGained;
         if (settings_.mode == TrainingMode::Adaptive
             || settings_.mode == TrainingMode::Continuous) {
-            const double fastLimit = 1.5 + 1.2 * currentQuestion_.difficulty;
-            const double steadyLimit = 3.5 + 2.0 * currentQuestion_.difficulty;
-            adaptiveSkill_ += firstTry
-                ? (elapsedSeconds < fastLimit ? 0.22 : (elapsedSeconds < steadyLimit ? 0.15 : 0.09))
+            double& skill = skill_[static_cast<int>(currentQuestion_.subject)];
+            skill += firstTry
+                ? (elapsedSeconds < FastLimit(currentQuestion_) ? 0.22
+                    : (elapsedSeconds < SteadyLimit(currentQuestion_) ? 0.15 : 0.09))
                 : 0.04;
         }
     } else {
@@ -429,16 +520,16 @@ AnswerResult TrainingSession::SubmitAnswer(double answer, double elapsedSeconds)
         }
         if (settings_.mode == TrainingMode::Adaptive
             || settings_.mode == TrainingMode::Continuous) {
-            adaptiveSkill_ -= 0.22;
+            skill_[static_cast<int>(currentQuestion_.subject)] -= 0.22;
         }
+        // Missing a question the first time is nothing to worry about: it
+        // simply comes back a few questions later.
+        if (firstTry && !currentIsReplay_) OfferReplay(currentQuestion_);
     }
     xpDelta_ += result.xpDelta;
 
-    if (settings_.mode == TrainingMode::Adaptive
-        || settings_.mode == TrainingMode::Continuous) {
-        adaptiveSkill_ = std::max(1.0, std::min(static_cast<double>(kMaxDifficulty), adaptiveSkill_));
-        currentDifficulty_ = std::max(1,
-            std::min(difficultyCap_, static_cast<int>(std::lround(adaptiveSkill_))));
+    for (double& skill : skill_) {
+        skill = std::max(1.0, std::min(static_cast<double>(kMaxDifficulty), skill));
     }
 
     Attempt attempt;
@@ -470,20 +561,17 @@ void TrainingSession::Advance() {
     if (currentQuestion_.retryCount > 0 && !attempts_.empty() && !attempts_.back().correct) {
         return;
     }
-    if (review_) {
-        if (reviewIndex_ + 1 >= reviewQuestions_.size()) {
-            Finish();
-            return;
-        }
-        ++reviewIndex_;
-        currentQuestion_ = reviewQuestions_[reviewIndex_];
-    } else {
-        currentQuestion_ = generator_.Generate(settings_.operation, currentDifficulty_, settings_.digits);
-    }
+    GenerateNext();
+}
+
+void TrainingSession::SetSubject(Subject subject, int topic) {
+    settings_.subject = subject;
+    settings_.topic = topic;
 }
 
 void TrainingSession::SetOperation(Operation operation) {
-    settings_.operation = operation;
+    settings_.subject = Subject::Arithmetic;
+    settings_.topic = static_cast<int>(operation);
 }
 
 void TrainingSession::SetDifficulty(int difficulty) {
@@ -491,8 +579,7 @@ void TrainingSession::SetDifficulty(int difficulty) {
     settings_.difficulty = clamped;
     settings_.digits = 0;
     ladderDifficulty_ = clamped;
-    currentDifficulty_ = clamped;
-    adaptiveSkill_ = clamped;
+    for (double& skill : skill_) skill = clamped;
     if (settings_.mode == TrainingMode::Continuous || settings_.mode == TrainingMode::Fixed) {
         settings_.mode = TrainingMode::Fixed;
     }
@@ -503,26 +590,27 @@ void TrainingSession::SetDigits(int digits) {
     if (clamped > 0) {
         if (settings_.digits == 0) {
             // Remember where the ladder was, so "auto" can return to it.
-            ladderDifficulty_ = currentDifficulty_;
+            ladderDifficulty_ = settings_.difficulty;
             adaptiveBeforeDigits_ = settings_.mode == TrainingMode::Continuous;
         }
         settings_.digits = clamped;
         settings_.mode = TrainingMode::Fixed;
-        currentDifficulty_ = DifficultyForDigits(clamped);
     } else {
         settings_.digits = 0;
-        currentDifficulty_ = ladderDifficulty_;
+        settings_.difficulty = ladderDifficulty_;
         if (adaptiveBeforeDigits_) settings_.mode = TrainingMode::Continuous;
     }
-    settings_.difficulty = currentDifficulty_;
-    adaptiveSkill_ = currentDifficulty_;
 }
 
-void TrainingSession::SetDifficultyCap(int cap) {
-    difficultyCap_ = ClampDifficulty(cap);
-    if (settings_.mode == TrainingMode::Continuous || settings_.mode == TrainingMode::Adaptive) {
-        currentDifficulty_ = std::min(currentDifficulty_, difficultyCap_);
-    }
+void TrainingSession::SetSkill(Subject subject, double skill) {
+    const int index = static_cast<int>(subject);
+    if (index < 1 || index > kSubjectCount) return;
+    skill_[index] = std::max(1.0, std::min(static_cast<double>(kMaxDifficulty), skill));
+}
+
+double TrainingSession::Skill(Subject subject) const {
+    const int index = static_cast<int>(subject);
+    return index >= 1 && index <= kSubjectCount ? skill_[index] : static_cast<double>(ladderDifficulty_);
 }
 
 void TrainingSession::EnableAdaptive() {
@@ -550,14 +638,16 @@ SessionSummary TrainingSession::Summary(double durationSeconds) const {
 }
 
 int XpForLevel(int level) {
-    level = std::max(1, std::min(1000, level));
-    return 50 * (level - 1) * level;
+    level = std::max(1, std::min(999, level));
+    // Gentle at first and steady later: 60 for the second level, about 8700
+    // for the twentieth, about 205000 for the hundredth.
+    return 20 * (level - 1) * level + 60 * (level - 1);
 }
 
 LevelInfo GetLevelInfo(int totalXp) {
     LevelInfo info;
     info.totalXp = std::max(0, totalXp);
-    while (info.level < 1000 && info.totalXp >= XpForLevel(info.level + 1)) {
+    while (info.level < 999 && info.totalXp >= XpForLevel(info.level + 1)) {
         ++info.level;
     }
     info.levelStartXp = XpForLevel(info.level);
@@ -571,12 +661,12 @@ float LevelInfo::Fraction() const {
 }
 
 int LadderDigits(int difficulty) {
-    static const int digits[] = { 0, 1, 2, 3, 4, 5, 5, 6, 6 };
+    static const int digits[] = { 0, 1, 2, 3, 4, 5, 5, 6, 6, 6, 6 };
     return digits[ClampDifficulty(difficulty)];
 }
 
 double CarryBias(int difficulty) {
-    static const double bias[] = { 0.0, 0.0, 0.0, 0.35, 0.35, 0.5, 0.7, 0.7, 1.0 };
+    static const double bias[] = { 0.0, 0.0, 0.0, 0.3, 0.3, 0.5, 0.7, 0.7, 0.85, 1.0, 1.0 };
     return bias[ClampDifficulty(difficulty)];
 }
 
@@ -598,23 +688,6 @@ int MaxDigits(Operation operation) {
 int DifficultyForDigits(int digits) {
     static const int level[] = { 0, 1, 2, 3, 4, 5, 7 };
     return level[ClampDigits(digits)];
-}
-
-int RequiredLevelForDifficulty(int difficulty) {
-    static const int levels[] = { 0, 1, 1, 3, 6, 10, 15, 21, 28 };
-    return levels[ClampDifficulty(difficulty)];
-}
-
-bool IsDifficultyUnlocked(int difficulty, int level) {
-    return level >= RequiredLevelForDifficulty(difficulty);
-}
-
-int DifficultyCap(int level) {
-    int cap = 1;
-    for (int difficulty = 1; difficulty <= kMaxDifficulty; ++difficulty) {
-        if (IsDifficultyUnlocked(difficulty, level)) cap = difficulty;
-    }
-    return cap;
 }
 
 const char* RankName(int level) {
