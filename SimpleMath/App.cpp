@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <cfloat>
-#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -28,14 +27,35 @@ double SteadySeconds() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-int DigitCount(int value) {
+int DigitCount(long long value) {
     int digits = 1;
-    value = std::abs(value);
+    value = std::llabs(value);
     while (value >= 10) {
         value /= 10;
         ++digits;
     }
     return digits;
+}
+
+// Digits with at most one decimal point.
+bool ParseAnswer(const char* text, double& value) {
+    if (text[0] == '\0') return false;
+    char* end = nullptr;
+    value = std::strtod(text, &end);
+    return end != text && *end == '\0';
+}
+
+// Whole numbers without a fraction, otherwise up to four decimals.
+std::string NumberText(double value) {
+    if (std::floor(value) == value && std::fabs(value) < 1e15) {
+        return std::to_string(static_cast<long long>(value));
+    }
+    char text[64];
+    std::snprintf(text, sizeof(text), "%.4f", value);
+    std::string result = text;
+    while (result.size() > 1 && result.back() == '0') result.pop_back();
+    if (!result.empty() && result.back() == '.') result.pop_back();
+    return result;
 }
 
 const char* StreakWord(int streak) {
@@ -123,7 +143,7 @@ bool App::Initialize(SDL_Window* window, const std::string& databasePath, float 
     configuration_.mode = database_.GetSetting("adaptive", 1) == 0
         ? TrainingMode::Fixed : TrainingMode::Continuous;
     configuration_.operation = static_cast<Operation>(
-        std::clamp(database_.GetSetting("operation", 0), 0, 7));
+        std::clamp(database_.GetSetting("operation", 0), 0, kOperationCount));
     configuration_.difficulty = std::clamp(database_.GetSetting("difficulty", 1), 1, kMaxDifficulty);
     configuration_.digits = std::clamp(database_.GetSetting("digits", 0), 0, kMaxDigits);
     autoJudge_ = database_.GetSetting("auto_judge", 1) != 0;
@@ -216,7 +236,11 @@ int App::FilterInput(ImGuiInputTextCallbackData* data) {
     if (character >= 0xFF10 && character <= 0xFF19) {
         character = static_cast<ImWchar>('0' + (character - 0xFF10));
     }
-    if (character < '0' || character > '9') return 1;
+    if (character == '.') {
+        if (std::strchr(answerBuffer_, '.') != nullptr) return 1; // one decimal point at most
+    } else if (character < '0' || character > '9') {
+        return 1;
+    }
     // Digits that were already on their way when an answer was accepted belong
     // to the previous question, not to the next one.
     if (now_ < ignoreDigitsUntil_) return 1;
@@ -437,17 +461,18 @@ void App::RenderSettings() {
         ImGui::SetCursorPosY(top + rows * (chipHeight + gap) + 2.0f * s);
     };
 
-    static const char* const operations[8] = {
-        u8"综合", u8"加法", u8"减法", u8"乘法", u8"除法", u8"平方", u8"开方", u8"百分比"
+    static const char* const operations[kOperationCount + 1] = {
+        u8"综合", u8"加法", u8"减法", u8"乘法", u8"除法", u8"平方", u8"开方", u8"百分比",
+        u8"多步", u8"圆周率"
     };
     float top = groupBegin(u8"题型");
-    for (int index = 0; index < 8; ++index) {
+    for (int index = 0; index <= kOperationCount; ++index) {
         place(top, index % 4, index / 4, cell4);
         if (chip("operation", operations[index], static_cast<int>(configuration_.operation) == index, cell4)) {
             SetOperation(static_cast<Operation>(index));
         }
     }
-    groupEnd(top, 2);
+    groupEnd(top, 3);
 
     const bool adaptive = configuration_.mode == TrainingMode::Continuous;
     const bool onLadder = configuration_.digits == 0;
@@ -520,7 +545,7 @@ void App::RenderPractice(const Layout& layout) {
         || question.operation != cachedQuestion_.operation) {
         cachedQuestion_ = question;
         cachedExpression_ = question.Expression() + " =";
-        cachedAnswer_ = std::to_string(question.answer);
+        cachedAnswer_ = question.HintText();
         cachedMetrics_ = MeasureHero(cachedExpression_, cachedAnswer_, baseSize);
         questionCacheValid_ = true;
     }
@@ -690,13 +715,15 @@ void App::RenderPractice(const Layout& layout) {
         if (wrongHeld_) {
             if (enterPressed && std::string(answerBuffer_) != wrongSnapshot_) SubmitCurrentAnswer(false);
         } else {
-            const long long value = std::strtoll(answerBuffer_, nullptr, 10);
-            if (autoJudge_ && value == question.answer) {
-                SubmitCurrentAnswer(true);
-            } else if (enterPressed) {
-                SubmitCurrentAnswer(false);
-            } else if (autoJudge_ && length >= static_cast<std::size_t>(DigitCount(question.answer))) {
-                SubmitCurrentAnswer(true);
+            double value = 0.0;
+            if (ParseAnswer(answerBuffer_, value)) {
+                if (autoJudge_ && session_.IsCorrect(value)) {
+                    SubmitCurrentAnswer(true);
+                } else if (enterPressed) {
+                    SubmitCurrentAnswer(false);
+                } else if (autoJudge_ && FullLengthReached(question, answerBuffer_, value)) {
+                    SubmitCurrentAnswer(true);
+                }
             }
         }
     }
@@ -777,10 +804,22 @@ void App::ClearAnswer() {
     }
 }
 
+bool App::FullLengthReached(const Question& question, const char* text, double value) const {
+    if (question.exact) {
+        return std::strlen(text) >= static_cast<std::size_t>(DigitCount(std::llround(question.answer)));
+    }
+    const char* point = std::strchr(text, '.');
+    if (point == nullptr) return false;
+    const int decimals = static_cast<int>(std::strlen(point + 1));
+    if (decimals < 1) return false;
+    // Typing more digits moves the value by less than one unit of the last place.
+    return std::fabs(value - question.answer) - std::pow(10.0, -decimals) > kAnswerTolerance;
+}
+
 void App::SubmitCurrentAnswer(bool autoJudged) {
     const Question& question = session_.currentQuestion();
-    const long long typed = std::strtoll(answerBuffer_, nullptr, 10);
-    const int given = static_cast<int>(std::clamp<long long>(typed, INT_MIN, INT_MAX));
+    double given = 0.0;
+    if (!ParseAnswer(answerBuffer_, given)) return;
     const double elapsed = questionElapsed_;
     const int levelBefore = GetLevelInfo(profile_.totalXp).level;
     const int capBefore = DifficultyCap(levelBefore);
@@ -815,7 +854,7 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
 
     if (correct) {
         swapExpression_ = expression;
-        swapAnswer_ = std::to_string(given);
+        swapAnswer_ = answerBuffer_;
         swapAt_ = now_;
         correctFlashAt_ = now_;
         session_.Advance();
@@ -919,7 +958,9 @@ void App::RefreshHistory() {
     history_ = database_.LoadRecentAttempts(1000, historyRange_ == 1 ? 7 : historyRange_ == 2 ? 30 : 0);
     for (AttemptRecord& record : history_) {
         record.displayTime = ShortTime(record.createdAt);
-        record.displayExpression = record.question.Expression() + " = " + std::to_string(record.question.answer);
+        const std::string expression = record.storedExpression.empty()
+            ? record.question.Expression() : record.storedExpression;
+        record.displayExpression = expression + " = " + record.question.AnswerText();
     }
     statistics_ = database_.LoadStatistics();
     advice_ = BuildAdvice();
@@ -1319,7 +1360,7 @@ void App::RenderHistory(const Layout& layout) {
             ImGui::TableNextColumn();
             if (record.question.digits > 0) ImGui::Text("%d", record.question.digits);
             else ImGui::TextDisabled(u8"—");
-            ImGui::TableNextColumn(); ImGui::Text("%d", record.givenAnswer);
+            ImGui::TableNextColumn(); ImGui::TextUnformatted(NumberText(record.givenAnswer).c_str());
             ImGui::TableNextColumn();
             ImGui::TextColored(record.correct ? palette_.correct : palette_.wrong, "%s",
                 record.correct ? u8"答对" : u8"答错");

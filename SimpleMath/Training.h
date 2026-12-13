@@ -9,6 +9,8 @@ namespace smm {
 
 constexpr int kMaxDifficulty = 8;
 constexpr int kMaxDigits = 6;
+constexpr int kOperationCount = 9;             // concrete operations, from Addition to Circle
+constexpr double kAnswerTolerance = 0.01;      // accepted error for answers that are not whole numbers
 
 enum class Operation {
     Mixed = 0,
@@ -18,7 +20,9 @@ enum class Operation {
     Division = 4,
     Square = 5,
     SquareRoot = 6,
-    Percentage = 7
+    Percentage = 7,
+    Sequence = 8, // several terms, for example 3 + 5 - 8 + 9
+    Circle = 9    // circumference or area with pi
 };
 
 enum class TrainingMode {
@@ -43,14 +47,22 @@ struct TrainingSettings {
 struct Question {
     int left = 0;
     int right = 0;
-    int answer = 0;
+    double answer = 0.0; // expected value
+    bool exact = true;   // the answer is a whole number and must be typed exactly
     int difficulty = 1;
     int digits = 0; // digit count of the leading operand
     int retryCount = 0;
     Operation operation = Operation::Addition;
+    std::vector<int> terms; // Sequence: operands in order
+    std::string operators;  // Sequence: one symbol between terms ('+', '-', '*')
 
     std::string Expression() const;
+    std::string AnswerText() const; // "12", "3.5", "1.4142"
+    std::string HintText() const;   // what the answer box is sized for: "12", "3.50"
 };
+
+// True when `given` counts as a correct answer for the question.
+bool Accepts(const Question& question, double given);
 
 class QuestionGenerator {
 public:
@@ -66,7 +78,7 @@ private:
 
 struct Attempt {
     Question question;
-    int givenAnswer = 0;
+    double givenAnswer = 0.0;
     bool correct = false;
     bool firstTry = false;
     long long eventId = 0;
@@ -78,7 +90,7 @@ struct Attempt {
 
 struct AnswerResult {
     bool correct = false;
-    int correctAnswer = 0;
+    double correctAnswer = 0.0;
     int xpGained = 0;
     int xpDelta = 0;
     bool sessionComplete = false;
@@ -100,7 +112,8 @@ class TrainingSession {
 public:
     void Start(const TrainingSettings& settings);
     void StartReview(const std::vector<Question>& questions);
-    AnswerResult SubmitAnswer(int answer, double elapsedSeconds);
+    AnswerResult SubmitAnswer(double answer, double elapsedSeconds);
+    bool IsCorrect(double answer) const { return Accepts(currentQuestion_, answer); }
     void Advance();
     void SetOperation(Operation operation);
     void SetDifficulty(int difficulty);

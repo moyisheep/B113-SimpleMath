@@ -3,6 +3,7 @@
 #include <sqlite3.h>
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <map>
 #include <sstream>
@@ -254,8 +255,8 @@ bool Database::SaveAttempt(const Attempt& attempt, int xpDelta, int streak) {
         sqlite3_bind_text(item.get(), 5, OperationKey(attempt.question.operation), -1, SQLITE_TRANSIENT);
         sqlite3_bind_int(item.get(), 6, attempt.question.difficulty);
         sqlite3_bind_int(item.get(), 7, attempt.question.digits);
-        sqlite3_bind_int(item.get(), 8, attempt.givenAnswer);
-        sqlite3_bind_int(item.get(), 9, attempt.question.answer);
+        sqlite3_bind_double(item.get(), 8, attempt.givenAnswer);
+        sqlite3_bind_double(item.get(), 9, attempt.question.answer);
         sqlite3_bind_int(item.get(), 10, attempt.correct ? 1 : 0);
         sqlite3_bind_double(item.get(), 11, attempt.elapsedSeconds);
         sqlite3_bind_int(item.get(), 12, xpDelta);
@@ -312,7 +313,7 @@ std::vector<AttemptRecord> Database::LoadRecentAttempts(int limit, int days) {
     if (!database_) return records;
     Statement statement(database_,
         "SELECT created_at,left_operand,right_operand,correct_answer,operation,difficulty,digits,given_answer,"
-        "is_correct,first_try,retry_count,elapsed_seconds,xp_earned FROM attempts "
+        "is_correct,first_try,retry_count,elapsed_seconds,xp_earned,expression FROM attempts "
         "WHERE (?=0 OR date(created_at)>=date('now','localtime',?)) ORDER BY id DESC LIMIT ?;");
     if (!statement.Valid()) return records;
     sqlite3_bind_int(statement.get(), 1, days);
@@ -324,16 +325,18 @@ std::vector<AttemptRecord> Database::LoadRecentAttempts(int limit, int days) {
         record.createdAt = ColumnText(statement.get(), 0);
         record.question.left = sqlite3_column_int(statement.get(), 1);
         record.question.right = sqlite3_column_int(statement.get(), 2);
-        record.question.answer = sqlite3_column_int(statement.get(), 3);
+        record.question.answer = sqlite3_column_double(statement.get(), 3);
+        record.question.exact = std::floor(record.question.answer) == record.question.answer;
         record.question.operation = ParseOperation(ColumnText(statement.get(), 4));
         record.question.difficulty = sqlite3_column_int(statement.get(), 5);
         record.question.digits = sqlite3_column_int(statement.get(), 6);
-        record.givenAnswer = sqlite3_column_int(statement.get(), 7);
+        record.givenAnswer = sqlite3_column_double(statement.get(), 7);
         record.correct = sqlite3_column_int(statement.get(), 8) != 0;
         record.firstTry = sqlite3_column_int(statement.get(), 9) != 0;
         record.retryCount = sqlite3_column_int(statement.get(), 10);
         record.elapsedSeconds = sqlite3_column_double(statement.get(), 11);
         record.xpEarned = sqlite3_column_int(statement.get(), 12);
+        record.storedExpression = ColumnText(statement.get(), 13);
         records.push_back(std::move(record));
     }
     return records;

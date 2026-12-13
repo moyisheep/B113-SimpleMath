@@ -21,9 +21,9 @@ void Check(bool condition, const std::string& message) {
     }
 }
 
-int DigitCount(int value) {
+int DigitCount(long long value) {
     int digits = 1;
-    value = std::abs(value);
+    value = std::llabs(value);
     while (value >= 10) {
         value /= 10;
         ++digits;
@@ -31,41 +31,107 @@ int DigitCount(int value) {
     return digits;
 }
 
-// The operands must have the digit counts the size level promises.
+smm::Question MakeQuestion(int left, int right, double answer, int difficulty, int digits,
+    smm::Operation operation) {
+    smm::Question question;
+    question.left = left;
+    question.right = right;
+    question.answer = answer;
+    question.exact = std::floor(answer) == answer;
+    question.difficulty = difficulty;
+    question.digits = digits;
+    question.operation = operation;
+    return question;
+}
+
+// The value the expression must equal, computed independently of the generator.
+double Expected(const smm::Question& question) {
+    switch (question.operation) {
+    case smm::Operation::Addition: return static_cast<double>(question.left) + question.right;
+    case smm::Operation::Subtraction: return static_cast<double>(question.left) - question.right;
+    case smm::Operation::Multiplication: return static_cast<double>(question.left) * question.right;
+    case smm::Operation::Division: return static_cast<double>(question.left) / question.right;
+    case smm::Operation::Square: return static_cast<double>(question.left) * question.left;
+    case smm::Operation::SquareRoot: return std::sqrt(static_cast<double>(question.left));
+    case smm::Operation::Percentage: return question.left * question.right / 100.0;
+    case smm::Operation::Circle:
+        return 3.14159265358979323846 * question.left * (question.right == 1 ? question.left : 1);
+    case smm::Operation::Sequence: {
+        long long total = 0;
+        long long product = question.terms.front();
+        for (std::size_t index = 0; index < question.operators.size(); ++index) {
+            if (question.operators[index] == '*') {
+                product *= question.terms[index + 1];
+            } else {
+                total += product;
+                product = question.operators[index] == '+' ? question.terms[index + 1]
+                    : -static_cast<long long>(question.terms[index + 1]);
+            }
+        }
+        return static_cast<double>(total + product);
+    }
+    default: return 0.0;
+    }
+}
+
+// The answer must be right and the operands must have the digit counts the
+// size level promises.
 void CheckShape(const smm::Question& question, int size) {
+    const double expected = Expected(question);
+    if (question.exact) {
+        Check(question.answer == expected && std::floor(expected) == expected, "整数答案必须精确");
+    } else {
+        Check(std::fabs(question.answer - expected) <= 1e-9, "非整数答案数值错误");
+        Check(smm::Accepts(question, expected + 0.009) && !smm::Accepts(question, expected + 0.02),
+            "非整数答案应在误差范围内判对");
+    }
     switch (question.operation) {
     case smm::Operation::Addition:
-        Check(question.answer == question.left + question.right, "加法答案错误");
         Check(DigitCount(question.left) == size && DigitCount(question.right) == size, "加法位数错误");
         break;
     case smm::Operation::Subtraction:
-        Check(question.answer == question.left - question.right && question.answer >= 1, "减法结果错误");
-        Check(DigitCount(question.left) == size && DigitCount(question.right) == size, "减法位数错误");
+        Check(question.answer >= 1 && DigitCount(question.left) == size
+            && DigitCount(question.right) == size, "减法结果或位数错误");
         break;
     case smm::Operation::Multiplication:
-        Check(static_cast<long long>(question.left) * question.right == question.answer, "乘法答案错误");
         Check(DigitCount(question.left) == size
             && DigitCount(question.right) == std::max(1, size - 1), "乘法位数错误");
         break;
     case smm::Operation::Division:
-        Check(question.right > 0 && question.left % question.right == 0
-            && question.answer == question.left / question.right, "除法必须整除");
-        Check(DigitCount(question.right) == std::max(1, size - 1)
-            && DigitCount(question.answer) == size, "除法位数错误");
+        if (question.exact) {
+            Check(question.right > 0 && question.left % question.right == 0
+                && DigitCount(question.right) == std::max(1, size - 1)
+                && DigitCount(std::llround(question.answer)) == size, "除法必须整除");
+        } else {
+            Check(DigitCount(question.left) == size + 1 && question.right >= 2, "小数除法位数错误");
+        }
         break;
     case smm::Operation::Square:
-        Check(static_cast<long long>(question.left) * question.left == question.answer, "平方答案错误");
         Check(DigitCount(question.left) == size, "平方位数错误");
         break;
     case smm::Operation::SquareRoot:
-        Check(question.left == question.answer * question.answer, "开方必须为完全平方数");
-        Check(DigitCount(question.answer) == size, "开方位数错误");
+        if (question.exact) {
+            Check(DigitCount(std::llround(question.answer)) == size, "开方位数错误");
+        } else {
+            const int root = static_cast<int>(std::sqrt(static_cast<double>(question.left)));
+            Check(root * root != question.left && DigitCount(question.left) == size + 1,
+                "无理数开方的被开方数应不是完全平方数");
+        }
         break;
     case smm::Operation::Percentage:
         Check(question.left > 0 && question.left <= 95 && question.left % 5 == 0
-            && question.left * question.right % 100 == 0
-            && question.answer == question.left * question.right / 100, "百分比答案必须是整数");
-        Check(DigitCount(question.right) == size + 1, "百分比基数位数错误");
+            && DigitCount(question.right) == size + 1, "百分比格式错误");
+        break;
+    case smm::Operation::Sequence: {
+        const std::size_t count = question.terms.size();
+        Check(count >= 3 && count <= 5 && question.operators.size() + 1 == count, "多步运算项数错误");
+        Check(question.answer >= 0 && question.exact, "多步运算结果应为非负整数");
+        Check(question.Expression().find(' ') != std::string::npos, "多步运算表达式应包含运算符");
+        break;
+    }
+    case smm::Operation::Circle:
+        Check(!question.exact && DigitCount(question.left) == std::min(size, smm::MaxDigits(smm::Operation::Circle))
+            && (question.right == 0 || question.right == 1), "圆周率题目格式错误");
         break;
     default:
         Check(false, "未知题型");
@@ -76,7 +142,7 @@ void CheckShape(const smm::Question& question, int size) {
 void TestQuestions() {
     smm::QuestionGenerator generator(20261213);
     for (int difficulty = 1; difficulty <= smm::kMaxDifficulty; ++difficulty) {
-        for (int operation = 1; operation <= 7; ++operation) {
+        for (int operation = 1; operation <= smm::kOperationCount; ++operation) {
             const auto kind = static_cast<smm::Operation>(operation);
             for (int digits = 0; digits <= smm::kMaxDigits; ++digits) {
                 const int size = std::min(digits > 0 ? digits : smm::LadderDigits(difficulty),
@@ -218,7 +284,7 @@ void TestDatabase() {
         for (int index = 0; index < 5; ++index) {
             smm::Attempt attempt;
             attempt.eventId = 100 + index;
-            attempt.question = smm::Question{ 1, 2, 3, 1, 1, 0, smm::Operation::Addition };
+            attempt.question = MakeQuestion(1, 2, 3, 1, 1, smm::Operation::Addition);
             attempt.correct = true;
             attempt.firstTry = true;
             attempt.elapsedSeconds = static_cast<double>(index + 1);
@@ -227,14 +293,14 @@ void TestDatabase() {
         }
         smm::Attempt duplicate;
         duplicate.eventId = 100;
-        duplicate.question = smm::Question{ 1, 2, 3, 1, 1, 0, smm::Operation::Addition };
+        duplicate.question = MakeQuestion(1, 2, 3, 1, 1, smm::Operation::Addition);
         duplicate.correct = true;
         duplicate.firstTry = true;
         duplicate.xpDelta = 8;
         Check(!database.SaveAttempt(duplicate, 8, 1), "重复事件不应重复保存");
         smm::Attempt wrong;
         wrong.eventId = 200;
-        wrong.question = smm::Question{ 9, 4, 5, 2, 2, 0, smm::Operation::Subtraction };
+        wrong.question = MakeQuestion(9, 4, 5, 2, 2, smm::Operation::Subtraction);
         wrong.correct = false;
         wrong.firstTry = true;
         wrong.elapsedSeconds = 30.0;
@@ -242,7 +308,7 @@ void TestDatabase() {
         // A retry that succeeds is saved too, but never counts as a first-try answer.
         smm::Attempt retry;
         retry.eventId = 201;
-        retry.question = smm::Question{ 9, 4, 5, 2, 2, 1, smm::Operation::Subtraction };
+        retry.question = MakeQuestion(9, 4, 5, 2, 2, smm::Operation::Subtraction);
         retry.correct = true;
         retry.firstTry = false;
         retry.retryCount = 1;
@@ -252,7 +318,7 @@ void TestDatabase() {
         // Same operation and difficulty, different digit count: its own group.
         smm::Attempt wide;
         wide.eventId = 202;
-        wide.question = smm::Question{ 12, 13, 25, 1, 2, 0, smm::Operation::Addition };
+        wide.question = MakeQuestion(12, 13, 25, 1, 2, smm::Operation::Addition);
         wide.correct = true;
         wide.firstTry = true;
         wide.elapsedSeconds = 9.0;
@@ -302,7 +368,7 @@ void TestDatabase() {
         Check(database.BeginSession(settings), "第二次训练应能创建");
         smm::Attempt attempt;
         attempt.eventId = 300;
-        attempt.question = smm::Question{ 6, 7, 13, 1, 1, 0, smm::Operation::Addition };
+        attempt.question = MakeQuestion(6, 7, 13, 1, 1, smm::Operation::Addition);
         attempt.correct = true;
         attempt.firstTry = true;
         attempt.elapsedSeconds = 2.0;
@@ -317,6 +383,45 @@ void TestDatabase() {
         Check(stats.recentSessions.size() == 2, "应包含两次训练");
         if (stats.recentSessions.size() == 2) {
             Check(stats.recentSessions.front().answered == 1, "中断的训练汇总应被修复");
+        }
+    }
+    std::filesystem::remove(path);
+    std::filesystem::remove(wal);
+    std::filesystem::remove(shm);
+}
+
+// An answer with decimals must survive a save and load unchanged.
+void TestDecimalStorage() {
+    const auto directory = std::filesystem::current_path() / "core-test";
+    std::filesystem::create_directories(directory);
+    const auto path = directory / "simple_math_decimal_tests.db";
+    const auto wal = std::filesystem::path(path.string() + "-wal");
+    const auto shm = std::filesystem::path(path.string() + "-shm");
+    std::filesystem::remove(path);
+    std::filesystem::remove(wal);
+    std::filesystem::remove(shm);
+    {
+        smm::Database database;
+        Check(database.Open(path.string()), "小数测试数据库应能创建");
+        smm::TrainingSettings settings;
+        Check(database.BeginSession(settings), "小数测试训练应能创建");
+        smm::Attempt attempt;
+        attempt.eventId = 1;
+        attempt.question = MakeQuestion(2, 0, std::sqrt(2.0), 3, 1, smm::Operation::SquareRoot);
+        attempt.question.exact = false;
+        attempt.givenAnswer = 1.41;
+        attempt.correct = true;
+        attempt.firstTry = true;
+        attempt.elapsedSeconds = 2.0;
+        attempt.xpDelta = 16;
+        Check(database.SaveAttempt(attempt, 16, 1), "小数答案记录应能保存");
+        const auto recent = database.LoadRecentAttempts(10);
+        Check(recent.size() == 1, "小数答案记录应能读回");
+        if (recent.size() == 1) {
+            Check(std::fabs(recent.front().question.answer - std::sqrt(2.0)) < 1e-12
+                && !recent.front().question.exact, "小数答案应原样读回");
+            Check(std::fabs(recent.front().givenAnswer - 1.41) < 1e-12, "输入的小数应原样读回");
+            Check(!recent.front().storedExpression.empty(), "表达式文本应随记录保存");
         }
     }
     std::filesystem::remove(path);
@@ -419,6 +524,7 @@ int main() {
     TestProgression();
     TestRetryAndContinuous();
     TestDatabase();
+    TestDecimalStorage();
     TestDatabaseMigration();
     TestGlyphCoverage();
     if (failures != 0) {

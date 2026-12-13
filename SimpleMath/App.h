@@ -72,6 +72,7 @@ private:
     int StreakDays() const;
 
     void SubmitCurrentAnswer(bool autoJudged);
+    bool FullLengthReached(const Question& question, const char* text, double value) const;
     void ClearAnswer();
     void SaveActiveSession();
     void RetryPendingAttempts();
@@ -203,6 +204,7 @@ public:
     float TestScale() const { return uiScale_; }
     void TestSetOperation(Operation operation) { SetOperation(operation); }
     void TestSetDigits(int digits) { SetDigits(digits); }
+    void TestSetDifficulty(int difficulty) { SetDifficulty(difficulty); }
     int TestDigits() const { return configuration_.digits; }
     void TestSetAutoJudge(bool enabled) { SetAutoJudge(enabled); }
     void TestSetDark(bool enabled) { SetDark(enabled); }

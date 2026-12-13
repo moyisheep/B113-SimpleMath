@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <limits>
 #include <numeric>
 
 namespace smm {
@@ -95,6 +97,14 @@ void BiasedDifference(std::mt19937& random, int digits, double bias, int& first,
 
 } // namespace
 
+// Pi to the precision a double holds.
+constexpr double kPi = 3.14159265358979323846;
+
+bool Accepts(const Question& question, double given) {
+    if (question.exact) return given == question.answer;
+    return std::fabs(given - question.answer) <= kAnswerTolerance;
+}
+
 const char* OperationSymbol(Operation operation) {
     switch (operation) {
     case Operation::Addition: return "+";
@@ -114,11 +124,40 @@ QuestionGenerator::QuestionGenerator() : random_(std::random_device{}()) {
 QuestionGenerator::QuestionGenerator(unsigned int seed) : random_(seed) {
 }
 
+std::string Question::AnswerText() const {
+    if (exact) return std::to_string(static_cast<long long>(std::llround(answer)));
+    char text[64];
+    std::snprintf(text, sizeof(text), "%.4f", answer);
+    std::string value = text;
+    while (value.size() > 1 && value.back() == '0') value.pop_back();
+    if (!value.empty() && value.back() == '.') value.pop_back();
+    return value;
+}
+
+std::string Question::HintText() const {
+    if (exact) return AnswerText();
+    char text[64];
+    std::snprintf(text, sizeof(text), "%.2f", answer);
+    return text;
+}
+
 std::string Question::Expression() const {
     if (operation == Operation::Square) return std::to_string(left) + u8"²";
     if (operation == Operation::SquareRoot) return u8"√" + std::to_string(left);
     if (operation == Operation::Percentage) {
         return std::to_string(left) + "% × " + std::to_string(right);
+    }
+    if (operation == Operation::Circle) {
+        return right == 1 ? u8"π × " + std::to_string(left) + u8"²" : u8"π × " + std::to_string(left);
+    }
+    if (operation == Operation::Sequence) {
+        std::string text = std::to_string(terms.front());
+        for (std::size_t index = 0; index < operators.size() && index + 1 < terms.size(); ++index) {
+            const char symbol = operators[index];
+            text += symbol == '*' ? u8" × " : (symbol == '-' ? u8" − " : " + ");
+            text += std::to_string(terms[index + 1]);
+        }
+        return text;
     }
     return std::to_string(left) + " " + OperationSymbol(operation) + " " + std::to_string(right);
 }
@@ -126,7 +165,7 @@ std::string Question::Expression() const {
 Question QuestionGenerator::Generate(Operation operation, int difficulty, int digits) {
     difficulty = ClampDifficulty(difficulty);
     if (operation == Operation::Mixed) {
-        operation = static_cast<Operation>(RandomInt(random_, 1, 7));
+        operation = static_cast<Operation>(RandomInt(random_, 1, kOperationCount));
     }
     const int size = std::min(digits > 0 ? ClampDigits(digits) : LadderDigits(difficulty),
         MaxDigits(operation));
@@ -157,9 +196,19 @@ Question QuestionGenerator::Generate(Operation operation, int difficulty, int di
     }
     case Operation::Division: {
         const int low = size == 1 ? 2 : 1;
+        if (difficulty >= 4 && Chance(random_, 0.3)) {
+            // A division that does not come out even: the answer is a decimal.
+            static const int divisors[] = { 2, 4, 5, 8, 10, 20, 25 };
+            question.right = divisors[RandomInt(random_, 0, 6)];
+            question.left = BiasedNumber(random_, size + 1, bias, 1);
+            question.answer = static_cast<double>(question.left) / question.right;
+            question.exact = false;
+            return question;
+        }
         question.right = BiasedNumber(random_, std::max(1, size - 1), bias, low);
-        question.answer = BiasedNumber(random_, size, bias, low);
-        question.left = question.right * question.answer;
+        const int quotient = BiasedNumber(random_, size, bias, low);
+        question.left = question.right * quotient;
+        question.answer = quotient;
         return question;
     }
     case Operation::Square:
@@ -167,6 +216,16 @@ Question QuestionGenerator::Generate(Operation operation, int difficulty, int di
         question.answer = question.left * question.left;
         return question;
     case Operation::SquareRoot: {
+        if (difficulty >= 3 && Chance(random_, 0.4)) {
+            // Not a perfect square: the answer is irrational.
+            int radicand = BiasedNumber(random_, size + 1, bias, 1);
+            const int root = static_cast<int>(std::sqrt(static_cast<double>(radicand)));
+            if (root * root == radicand) ++radicand;
+            question.left = radicand;
+            question.answer = std::sqrt(static_cast<double>(radicand));
+            question.exact = false;
+            return question;
+        }
         const int root = BiasedNumber(random_, size, bias, size == 1 ? 2 : 1);
         question.right = root;
         question.answer = root;
@@ -187,11 +246,79 @@ Question QuestionGenerator::Generate(Operation operation, int difficulty, int di
         int lowest = 1;
         for (int index = 0; index < size; ++index) lowest *= 10;
         int base = BiasedNumber(random_, size + 1, bias, 1);
-        base -= base % step;
-        if (base < lowest) base = ((lowest + step - 1) / step) * step;
+        const bool whole = difficulty < 3 || !Chance(random_, 0.4);
+        if (whole) {
+            base -= base % step;
+            if (base < lowest) base = ((lowest + step - 1) / step) * step;
+        }
         question.left = percent;
         question.right = base;
-        question.answer = percent * base / 100;
+        if (whole) {
+            question.answer = percent * base / 100;
+        } else {
+            question.answer = percent * base / 100.0;
+            question.exact = percent * base % 100 == 0;
+        }
+        return question;
+    }
+    case Operation::Sequence: {
+        const int count = 3 + (difficulty >= 3 ? 1 : 0) + (difficulty >= 6 ? 1 : 0);
+        const int termDigits = std::max(1, size - 1);
+        const bool allowMultiply = difficulty >= 5;
+        for (int attempt = 0; attempt < 60; ++attempt) {
+            std::vector<int> terms;
+            std::string operators;
+            terms.push_back(BiasedNumber(random_, termDigits, bias, 1));
+            for (int index = 1; index < count; ++index) {
+                const bool multiply = allowMultiply && terms.back() <= 99 && Chance(random_, 0.3);
+                operators.push_back(multiply ? '*' : (Chance(random_, 0.5) ? '+' : '-'));
+                terms.push_back(multiply ? RandomInt(random_, 2, 9)
+                    : BiasedNumber(random_, termDigits, bias, 1));
+            }
+            // Products bind tighter than sums.
+            long long total = 0;
+            long long product = terms.front();
+            for (std::size_t index = 0; index < operators.size(); ++index) {
+                if (operators[index] == '*') {
+                    product *= terms[index + 1];
+                } else {
+                    total += product;
+                    product = operators[index] == '+' ? terms[index + 1]
+                        : -static_cast<long long>(terms[index + 1]);
+                }
+            }
+            total += product;
+            if (total < 0 || total > std::numeric_limits<int>::max()) continue;
+            question.terms = terms;
+            question.operators = operators;
+            question.left = terms.front();
+            question.right = terms[1];
+            question.answer = static_cast<double>(total);
+            return question;
+        }
+        // Could not find a chain with a non-negative result: fall back to additions.
+        question.terms.clear();
+        question.operators.clear();
+        long long total = 0;
+        for (int index = 0; index < count; ++index) {
+            const int term = BiasedNumber(random_, termDigits, bias, 1);
+            if (index > 0) question.operators.push_back('+');
+            question.terms.push_back(term);
+            total += term;
+        }
+        question.left = question.terms.front();
+        question.right = question.terms[1];
+        question.answer = static_cast<double>(total);
+        return question;
+    }
+    case Operation::Circle: {
+        // Circumference (pi x diameter) or area (pi x radius squared).
+        const bool area = Chance(random_, 0.5);
+        const int value = BiasedNumber(random_, std::min(size, 4), bias, size == 1 ? 2 : 1);
+        question.left = value;
+        question.right = area ? 1 : 0;
+        question.answer = area ? kPi * value * value : kPi * value;
+        question.exact = false;
         return question;
     }
     default:
@@ -253,7 +380,7 @@ void TrainingSession::StartReview(const std::vector<Question>& questions) {
     currentDifficulty_ = currentQuestion_.difficulty;
 }
 
-AnswerResult TrainingSession::SubmitAnswer(int answer, double elapsedSeconds) {
+AnswerResult TrainingSession::SubmitAnswer(double answer, double elapsedSeconds) {
     AnswerResult result;
     if (!active_ || finished_) {
         return result;
@@ -266,7 +393,7 @@ AnswerResult TrainingSession::SubmitAnswer(int answer, double elapsedSeconds) {
     const bool firstTry = previousRetries == 0;
     ++answered_;
     result.correctAnswer = currentQuestion_.answer;
-    result.correct = answer == currentQuestion_.answer;
+    result.correct = Accepts(currentQuestion_, answer);
 
     if (result.correct) {
         ++correct_;
@@ -459,6 +586,8 @@ int MaxDigits(Operation operation) {
     case Operation::Square:
     case Operation::SquareRoot:
         return 4;
+    case Operation::Circle:
+        return 2; // keeps pi x radius squared within a five-digit answer
     default:
         return kMaxDigits;
     }
@@ -517,6 +646,8 @@ const char* OperationName(Operation operation) {
     case Operation::Square: return u8"平方";
     case Operation::SquareRoot: return u8"开方";
     case Operation::Percentage: return u8"百分比";
+    case Operation::Sequence: return u8"多步运算";
+    case Operation::Circle: return u8"圆周率";
     }
     return u8"未知";
 }
@@ -531,6 +662,8 @@ const char* OperationKey(Operation operation) {
     case Operation::Square: return "square";
     case Operation::SquareRoot: return "square_root";
     case Operation::Percentage: return "percentage";
+    case Operation::Sequence: return "sequence";
+    case Operation::Circle: return "circle";
     }
     return "mixed";
 }

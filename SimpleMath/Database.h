@@ -38,7 +38,8 @@ struct AttemptRecord {
     std::string displayTime;       // prepared by the application for the history table
     std::string displayExpression;
     Question question;
-    int givenAnswer = 0;
+    std::string storedExpression;  // expression text as saved with the attempt
+    double givenAnswer = 0.0;
     bool correct = false;
     bool firstTry = false;
     int retryCount = 0;

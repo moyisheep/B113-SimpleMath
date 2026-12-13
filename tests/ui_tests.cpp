@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
@@ -31,7 +32,7 @@ void Check(bool condition, const std::string& message) {
     }
 }
 
-int DigitCount(int value) {
+int DigitCount(long long value) {
     int digits = 1;
     while (value >= 10) {
         value /= 10;
@@ -40,11 +41,16 @@ int DigitCount(int value) {
     return digits;
 }
 
-// A wrong answer with the same number of digits as the right one.
-int WrongTwin(int answer) {
-    const int up = answer + 1;
-    if (DigitCount(up) == DigitCount(answer)) return up;
-    return answer > 0 ? answer - 1 : 1;
+// A wrong answer that the automatic judge will reject.
+std::string WrongTwin(const smm::Question& question) {
+    if (question.exact) {
+        const long long answer = std::llround(question.answer);
+        const long long up = answer + 1;
+        return std::to_string(DigitCount(up) == DigitCount(answer) ? up : (answer > 0 ? answer - 1 : 1));
+    }
+    char text[64];
+    std::snprintf(text, sizeof(text), "%.2f", question.answer + 1.0);
+    return text;
 }
 
 bool HasWindow(const char* prefix) {
@@ -313,7 +319,7 @@ void RunChecks(Harness& h) {
     // Wrong answer of the right length: judged at once, shown shaking, then cleared.
     const smm::Question first = app.TestQuestion();
     const std::string firstExpression = first.Expression();
-    const std::string wrong = std::to_string(WrongTwin(first.answer));
+    const std::string wrong = WrongTwin(first);
     h.Type(wrong);
     Check(app.TestWrongHeld(), "a wrong answer of the right length must be judged at once");
     Check(app.TestAnswerBuffer() == wrong, "the wrong answer must stay visible while it shakes");
@@ -327,7 +333,7 @@ void RunChecks(Harness& h) {
     Check(h.AnswerActive(), "the field must be ready for the retry");
 
     // Correct answer: the next question is ready immediately.
-    h.Type(std::to_string(first.answer));
+    h.Type(first.AnswerText());
     Check(app.TestXp() > 0, "a correct answer must raise experience");
     Check(!app.TestWrongHeld() && app.TestAnswerBuffer().empty(),
         "the field must be empty for the next question");
@@ -343,7 +349,7 @@ void RunChecks(Harness& h) {
         advanced = expression != firstExpression || app.TestQuestion().answer != first.answer;
         if (!advanced) {
             h.Wait(0.25);
-            h.Type(std::to_string(app.TestQuestion().answer));
+            h.Type(app.TestQuestion().AnswerText());
         }
     }
     Check(advanced, "correct answers must lead to new questions");
@@ -351,14 +357,14 @@ void RunChecks(Harness& h) {
     // A digit typed right after the answer belongs to the previous question.
     h.Wait(0.3);
     const int answeredBefore = app.TestAnswered();
-    h.Type(std::to_string(app.TestQuestion().answer) + "7");
+    h.Type(app.TestQuestion().AnswerText() + "7");
     Check(app.TestAnswered() == answeredBefore + 1, "only the answer itself may be submitted");
     Check(app.TestAnswerBuffer().empty(), "the stray digit must be dropped");
 
     // Streak milestone.
     for (int index = 0; index < 8 && app.TestStreak() < 5; ++index) {
         h.Wait(0.25);
-        h.Type(std::to_string(app.TestQuestion().answer));
+        h.Type(app.TestQuestion().AnswerText());
     }
     Check(app.TestStreak() == 5, "five correct answers in a row must count as a streak of five");
     Check(app.TestPraiseVisible(), "a streak milestone must be praised");
@@ -368,7 +374,7 @@ void RunChecks(Harness& h) {
     // Level up.
     for (int index = 0; index < 12 && !app.TestBannerVisible(); ++index) {
         h.Wait(0.25);
-        h.Type(std::to_string(app.TestQuestion().answer));
+        h.Type(app.TestQuestion().AnswerText());
     }
     Check(app.TestBannerVisible(), "reaching the next level must be announced");
     Check(app.TestLevel() == 2, "the level must have risen");
@@ -381,7 +387,7 @@ void RunChecks(Harness& h) {
     app.TestSetAutoJudge(false);
     h.Wait(0.3);
     const int answered = app.TestAnswered();
-    h.Type(std::to_string(app.TestQuestion().answer));
+    h.Type(app.TestQuestion().AnswerText());
     Check(app.TestAnswered() == answered, "Enter mode must wait for Enter");
     Check(app.TestCaretX() > app.TestSlotMin().x + 20.0f * h.scale,
         "the caret must follow the typed digits");
@@ -391,7 +397,7 @@ void RunChecks(Harness& h) {
     Check(h.AnswerActive(), "Enter must not take focus away from the field");
     const std::string kept = app.TestQuestion().Expression();
     h.Wait(0.3);
-    h.Type(std::to_string(WrongTwin(app.TestQuestion().answer)));
+    h.Type(WrongTwin(app.TestQuestion()));
     Check(!app.TestWrongHeld() && app.TestAnswered() == answered + 1,
         "Enter mode must not judge before Enter");
     h.Press(SDLK_RETURN);
@@ -444,14 +450,14 @@ void RunChecks(Harness& h) {
     // A fixed digit count: the next question must have that many digits.
     app.TestSetDigits(3);
     h.Wait(0.3);
-    h.Type(std::to_string(app.TestQuestion().answer));
+    h.Type(app.TestQuestion().AnswerText());
     h.Wait(0.3);
     Check(app.TestDigits() == 3, "the chosen digit count must be kept");
     Check(app.TestQuestion().digits == std::min(3, smm::MaxDigits(app.TestQuestion().operation)),
         "a fixed digit count must shape the next question");
     app.TestSetDigits(0);
     h.Wait(0.3);
-    h.Type(std::to_string(app.TestQuestion().answer));
+    h.Type(app.TestQuestion().AnswerText());
     h.Wait(0.3);
     Check(app.TestDigits() == 0, "the digit count must return to automatic");
 
@@ -468,15 +474,57 @@ void RunChecks(Harness& h) {
     h.Frames(3);
     Check(h.AnswerActive(), "returning to practice must focus the answer field");
 
+    // A higher fixed difficulty brings decimals, irrational answers and
+    // multi-term questions.
+    app.TestSetDifficulty(4);
+    bool sawDecimal = false;
+    for (int index = 0; index < 60 && !sawDecimal; ++index) {
+        h.Wait(0.25);
+        const smm::Question question = app.TestQuestion();
+        if (question.exact) {
+            h.Type(question.AnswerText());
+            continue;
+        }
+        sawDecimal = true;
+        h.Wait(0.35);
+        h.Shot("03d-decimal");
+        const int correctBefore = app.TestCorrect();
+        h.Type(question.AnswerText());
+        Check(app.TestCorrect() == correctBefore + 1, "an answer within tolerance must be accepted");
+        Check(question.AnswerText().find('.') != std::string::npos,
+            "a decimal answer must be shown with a decimal point");
+    }
+    Check(sawDecimal, "a higher difficulty must produce answers with decimals");
+    app.TestSetOperation(smm::Operation::Sequence);
+    h.Wait(0.25);
+    h.Type(app.TestQuestion().AnswerText());
+    h.Wait(0.25);
+    {
+        const smm::Question sequence = app.TestQuestion();
+        Check(sequence.operation == smm::Operation::Sequence && sequence.terms.size() >= 3,
+            "multi-term questions must have at least three terms");
+        h.Shot("03c-sequence");
+        const int correctBefore = app.TestCorrect();
+        h.Type(sequence.AnswerText());
+        Check(app.TestCorrect() == correctBefore + 1, "a multi-term answer must be accepted");
+    }
+    app.TestSetOperation(smm::Operation::Circle);
+    h.Wait(0.25);
+    h.Type(app.TestQuestion().AnswerText());
+    h.Wait(0.35);
+    Check(app.TestQuestion().operation == smm::Operation::Circle, "circle questions must be selectable");
+    h.Shot("03e-circle");
+    app.TestSetOperation(smm::Operation::Mixed);
+
     // Dark theme with both kinds of feedback.
     app.TestSetDark(true);
     h.Frames(3);
     h.Shot("10-dark");
     h.Wait(0.3);
-    h.Type(std::to_string(WrongTwin(app.TestQuestion().answer)));
+    h.Type(WrongTwin(app.TestQuestion()));
     h.Shot("11-dark-wrong");
     h.Wait(0.5);
-    h.Type(std::to_string(app.TestQuestion().answer));
+    h.Type(app.TestQuestion().AnswerText());
     h.Shot("12-dark-correct");
     app.TestSetDark(false);
 

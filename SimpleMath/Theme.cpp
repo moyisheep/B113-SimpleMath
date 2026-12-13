@@ -180,7 +180,7 @@ void Fonts::Load(float displayScale) {
     if (mathRanges.empty()) {
         ImFontGlyphRangesBuilder builder;
         builder.AddRanges(io.Fonts->GetGlyphRangesDefault());
-        builder.AddText(u8"×÷√²= ?%·−");
+        builder.AddText(u8"×÷√²= ?%·−π");
         builder.BuildRanges(&mathRanges);
     }
 
