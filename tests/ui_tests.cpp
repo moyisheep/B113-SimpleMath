@@ -14,6 +14,11 @@
 #include <string>
 #include <thread>
 
+#if defined(_WIN32)
+#define NOMINMAX
+#include <windows.h>
+#endif
+
 
 namespace {
 
@@ -91,6 +96,17 @@ struct Harness {
         for (int index = 0; index < count; ++index) Frame();
     }
 
+    // Typing can only be tested once the window owns the keyboard, which a
+    // freshly created window does not always get at once.
+    void WaitForFocus() {
+        for (int attempt = 0; attempt < 40; ++attempt) {
+            if ((SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0) return;
+            SDL_RaiseWindow(window);
+            Frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    }
+
     // Keeps rendering while time passes so effects animate as they do for a user.
     void Wait(double seconds) {
         const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
@@ -163,6 +179,7 @@ struct Harness {
         down.button.y = position.y;
         ImGui_ImplSDL3_ProcessEvent(&down);
         Frame();
+        Frames(6); // a human press lasts several frames
         SDL_Event up = down;
         up.type = SDL_EVENT_MOUSE_BUTTON_UP;
         up.button.down = false;
@@ -180,10 +197,88 @@ struct Harness {
     }
 };
 
+#if defined(_WIN32)
+// Input at the operating-system level: the same path a user's mouse and
+// keyboard take. It moves the real cursor, so it only runs when the
+// environment variable SMM_REAL_INPUT is set.
+struct RealInput {
+    static void Raise(SDL_Window* window) {
+        const HWND handle = static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(window),
+            SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+        SetWindowPos(handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    }
+
+    static void MoveTo(SDL_Window* window, ImVec2 position) {
+        int x = 0;
+        int y = 0;
+        SDL_GetWindowPosition(window, &x, &y);
+        SetCursorPos(x + static_cast<int>(position.x), y + static_cast<int>(position.y));
+    }
+
+    static void Button(DWORD flag) {
+        INPUT input{};
+        input.type = INPUT_MOUSE;
+        input.mi.dwFlags = flag;
+        SendInput(1, &input, sizeof(input));
+    }
+
+    static void Type(const std::string& text) {
+        for (unsigned char character : text) {
+            INPUT down{};
+            down.type = INPUT_KEYBOARD;
+            down.ki.wScan = character;
+            down.ki.dwFlags = KEYEVENTF_UNICODE;
+            INPUT up = down;
+            up.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+            SendInput(1, &down, sizeof(down));
+            Sleep(40);
+            SendInput(1, &up, sizeof(up));
+            Sleep(40);
+        }
+    }
+};
+
+void RealInputChecks(Harness& h) {
+    smm::App& app = h.app;
+    RealInput::Raise(h.window);
+    h.Wait(0.3);
+
+    RealInput::MoveTo(h.window, app.TestNavCenter(1));
+    h.Wait(0.2);
+    RealInput::Button(MOUSEEVENTF_LEFTDOWN);
+    h.Wait(0.12); // a human press lasts several frames
+    RealInput::Button(MOUSEEVENTF_LEFTUP);
+    h.Wait(0.3);
+    Check(app.TestPage() == 1, "real click: the statistics page must open");
+
+    RealInput::MoveTo(h.window, app.TestNavCenter(0));
+    h.Wait(0.2);
+    RealInput::Button(MOUSEEVENTF_LEFTDOWN);
+    h.Wait(0.12);
+    RealInput::Button(MOUSEEVENTF_LEFTUP);
+    h.Wait(0.3);
+    Check(app.TestPage() == 0, "real click: practice must come back");
+
+    const std::string answer = std::to_string(app.TestQuestion().answer);
+    if (answer.size() >= 2) {
+        RealInput::Type(answer.substr(0, 1));
+        h.Wait(0.3);
+        Check(app.TestAnswerBuffer() == answer.substr(0, 1), "real typing must reach the answer field");
+        Check(app.TestCaretX() > app.TestSlotMin().x + 20.0f * h.scale,
+            "real typing: the caret must follow the digit");
+        h.Press(SDLK_ESCAPE);
+        h.Frames(2);
+        Check(app.TestAnswerBuffer().empty(), "real typing: Escape must clear the field");
+    }
+}
+#endif
+
 void RunChecks(Harness& h) {
     smm::App& app = h.app;
+    h.WaitForFocus();
     h.Frames(4);
-    Check(h.AnswerActive(), "the answer field must be active as soon as the window opens");
+    Check(h.AnswerActive(), "the answer field must be active as soon as the window opens (window focus="
+        + std::string((SDL_GetWindowFlags(h.window) & SDL_WINDOW_INPUT_FOCUS) != 0 ? "yes" : "no") + ")");
     Check(ImGui::GetIO().WantTextInput, "text input must be requested");
     Check(SDL_TextInputActive(h.window), "the platform text input must be started");
 
@@ -276,6 +371,9 @@ void RunChecks(Harness& h) {
     const int answered = app.TestAnswered();
     h.Type(std::to_string(app.TestQuestion().answer));
     Check(app.TestAnswered() == answered, "Enter mode must wait for Enter");
+    Check(app.TestCaretX() > app.TestSlotMin().x + 20.0f * h.scale,
+        "the caret must follow the typed digits");
+    h.Shot("03b-typed");
     h.Press(SDLK_RETURN);
     Check(app.TestAnswered() == answered + 1, "Enter must submit the answer");
     Check(h.AnswerActive(), "Enter must not take focus away from the field");
@@ -406,6 +504,14 @@ int main() {
             result = 1;
         } else {
             RunChecks(h);
+#if defined(_WIN32)
+            char* realInput = nullptr;
+            size_t realInputSize = 0;
+            if (_dupenv_s(&realInput, &realInputSize, "SMM_REAL_INPUT") == 0 && realInput != nullptr) {
+                RealInputChecks(h);
+                free(realInput);
+            }
+#endif
             savedXp = h.app.TestXp();
         }
         h.app.Shutdown();

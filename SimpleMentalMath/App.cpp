@@ -532,7 +532,8 @@ void App::RenderPractice(const Layout& layout) {
     draw->AddRectFilled(ImVec2(slotMin.x + shake, slotMin.y + lift), ImVec2(slotMax.x + shake, slotMax.y + lift),
         Rgba(tint, enter), size * 0.16f);
 
-    // Answer field: ImGui owns the text, this view owns everything around it.
+    // Answer field: ImGui owns the input logic, this view draws the text and
+    // caret so the native one-pixel caret never shows.
     ImGui::SetCursorScreenPos(ImVec2(slotLeft + shake, frameTop + lift));
     ImGui::PushFont(fonts_.hero);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(padX, padY));
@@ -540,33 +541,56 @@ void App::RenderPractice(const Layout& layout) {
     ImGui::PushStyleColor(ImGuiCol_FrameBg, clear);
     ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, clear);
     ImGui::PushStyleColor(ImGuiCol_FrameBgActive, clear);
-    ImGui::PushStyleColor(ImGuiCol_Text,
-        WithAlpha(wrongHeld_ ? palette_.wrong : palette_.ink, wrongHeld_ ? 1.0f : enter));
+    ImGui::PushStyleColor(ImGuiCol_Text, clear);
     ImGui::SetNextItemWidth(slotWidth);
     if (focusAnswer_) {
         ImGui::SetKeyboardFocusHere();
         focusAnswer_ = false;
     }
     ImGui::InputText("##answer", answerBuffer_, sizeof(answerBuffer_),
-        ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_CallbackCharFilter, InputCallback, this);
+        ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_CallbackCharFilter
+            | ImGuiInputTextFlags_NoHorizontalScroll, InputCallback, this);
     answerId_ = ImGui::GetItemID();
     const bool active = ImGui::IsItemActive();
     ImGui::PopStyleColor(4);
     ImGui::PopStyleVar();
     ImGui::PopFont();
-    if (!active && !popupOpen_) focusAnswer_ = true;
+    // Focus is taken back only when nothing else is being pressed: activating
+    // the field while a button is held down would cancel that button's click.
+    if (!active && !popupOpen_ && ImGui::GetActiveID() == 0 && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        focusAnswer_ = true;
+    }
 
     const int length = static_cast<int>(std::strlen(answerBuffer_));
+    if (length != lastLength_) {
+        lastLength_ = length;
+        lastInputAt_ = now_;
+    }
+    const ImVec2 textOrigin(slotLeft + shake + padX, frameTop + lift + padY);
+    draw->PushClipRect(ImVec2(slotLeft + shake, frameTop + lift),
+        ImVec2(slotLeft + shake + slotWidth, frameTop + lift + size + padY * 2.0f), true);
+    draw->AddText(fonts_.hero, size, textOrigin,
+        Rgba(wrongHeld_ ? palette_.wrong : palette_.ink, wrongHeld_ ? 1.0f : enter), answerBuffer_);
     if (!wrongHeld_) {
         int cursor = length;
         if (const ImGuiInputTextState* state = ImGui::GetInputTextState(answerId_)) {
             cursor = std::clamp(state->GetCursorPos(), 0, length);
         }
-        const float caretX = slotMin.x + shake + padX + TextWidth(fonts_.hero, size, answerBuffer_, cursor);
+        const float caretX = textOrigin.x + TextWidth(fonts_.hero, size, answerBuffer_, cursor);
         caretX_ = caretX;
+        // Soft blink; stays solid for half a second after the last change.
+        const double sinceInput = now_ - lastInputAt_;
+        float caretAlpha = 1.0f;
+        if (sinceInput > 0.5) {
+            const float phase = static_cast<float>(std::fmod(sinceInput, 1.06));
+            caretAlpha = phase < 0.55f ? std::min(1.0f, phase / 0.12f)
+                : std::max(0.0f, 1.0f - (phase - 0.55f) / 0.12f);
+        }
         draw->AddRectFilled(ImVec2(caretX, baseline - size * 0.76f + lift),
-            ImVec2(caretX + 3.0f * s, baseline + size * 0.06f + lift), Rgba(palette_.accent, enter), 1.5f * s);
+            ImVec2(caretX + 3.0f * s, baseline + size * 0.06f + lift),
+            Rgba(palette_.accent, enter * caretAlpha), 1.5f * s);
     }
+    draw->PopClipRect();
 
     // Context line: what is being practised.
     const float bodySize = fonts_.body->FontSize;

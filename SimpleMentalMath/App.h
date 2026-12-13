@@ -116,6 +116,7 @@ private:
     double now_ = 0.0;
     float frameDelta_ = 0.0f;
     double lastInputAt_ = 0.0;
+    int lastLength_ = 0;
     bool paused_ = false;
     bool popupOpen_ = false;
     bool closePopupRequested_ = false;
