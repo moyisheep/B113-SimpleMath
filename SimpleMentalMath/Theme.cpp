@@ -1,5 +1,7 @@
 #include "Theme.h"
 
+#include "UiGlyphs.h"
+
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
@@ -169,7 +171,9 @@ void Fonts::Load(float displayScale) {
     if (textRanges.empty()) {
         ImFontGlyphRangesBuilder builder;
         builder.AddRanges(io.Fonts->GetGlyphRangesDefault());
-        builder.AddRanges(io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+        // Only the characters the interface prints, so the atlas stays small
+        // and nothing in use can be missing from the font.
+        builder.AddText(kUiGlyphs);
         builder.AddText(u8"×÷√²←→↑↓·%…—−");
         builder.BuildRanges(&textRanges);
     }

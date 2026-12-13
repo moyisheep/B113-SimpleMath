@@ -3,7 +3,10 @@
 
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <set>
+#include <sstream>
 #include <string>
 
 namespace {
@@ -243,6 +246,52 @@ void TestDatabase() {
     std::filesystem::remove(shm);
 }
 
+// Every non-ASCII character used by the sources must be listed in UiGlyphs.h,
+// otherwise it would show up as a question mark in the interface.
+void TestGlyphCoverage() {
+    static const char* const files[] = {
+        "App.cpp", "App.h", "Training.cpp", "Training.h", "Database.cpp", "Database.h",
+        "Theme.cpp", "Theme.h", "Effects.cpp", "Effects.h", "main.cpp"
+    };
+    const auto sequences = [](const std::string& text) {
+        std::set<std::string> result;
+        for (std::size_t index = 0; index < text.size();) {
+            const unsigned char lead = static_cast<unsigned char>(text[index]);
+            if (lead < 0x80) {
+                ++index;
+                continue;
+            }
+            std::size_t length = 1;
+            if ((lead & 0xF8) == 0xF0) length = 4;
+            else if ((lead & 0xF0) == 0xE0) length = 3;
+            else if ((lead & 0xE0) == 0xC0) length = 2;
+            length = std::min(length, text.size() - index);
+            result.insert(text.substr(index, length));
+            index += length;
+        }
+        return result;
+    };
+    const auto read = [](const std::string& path) {
+        std::ifstream stream(path, std::ios::binary);
+        std::ostringstream buffer;
+        buffer << stream.rdbuf();
+        return buffer.str();
+    };
+    const std::string directory = SMM_SOURCE_DIR;
+    const std::set<std::string> available = sequences(read(directory + "/UiGlyphs.h"));
+    std::string missing;
+    int missingCount = 0;
+    for (const char* file : files) {
+        for (const std::string& sequence : sequences(read(directory + "/" + file))) {
+            if (available.count(sequence) == 0 && missingCount < 20) {
+                missing += sequence + " ";
+                ++missingCount;
+            }
+        }
+    }
+    Check(missing.empty(), "字体字符集缺少界面用到的字符（运行 tools/gen_glyphs.py 重新生成）: " + missing);
+}
+
 } // namespace
 
 int main() {
@@ -250,6 +299,7 @@ int main() {
     TestProgression();
     TestRetryAndContinuous();
     TestDatabase();
+    TestGlyphCoverage();
     if (failures != 0) {
         std::cerr << failures << " 项核心测试失败\n";
         return 1;
