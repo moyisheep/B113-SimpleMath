@@ -3,8 +3,10 @@
 #include <sqlite3.h>
 
 #include <algorithm>
+#include <filesystem>
 #include <map>
 #include <sstream>
+#include <system_error>
 #include <utility>
 
 namespace smm {
@@ -537,6 +539,38 @@ bool Database::SetSetting(const std::string& key, int value) {
     sqlite3_bind_text(statement.get(), 1, key.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_int(statement.get(), 2, value);
     return sqlite3_step(statement.get()) == SQLITE_DONE;
+}
+
+std::string ResolveDatabasePath(const std::string& preferenceDirectory) {
+    if (preferenceDirectory.empty()) return preferenceDirectory;
+    const std::filesystem::path current = std::filesystem::path(preferenceDirectory) / "simplemath.db";
+    // The preference path ends with a separator: drop it before walking up
+    // past the organisation folder to the folder that holds both names.
+    std::filesystem::path base(preferenceDirectory);
+    if (!base.has_filename()) base = base.parent_path();
+    const std::filesystem::path legacy = base.parent_path().parent_path()
+        / "SimpleMentalMath" / "MentalMath" / "mental_math.db";
+    std::error_code error;
+    if (std::filesystem::exists(current, error) || !std::filesystem::exists(legacy, error)) {
+        return current.string();
+    }
+    std::filesystem::rename(legacy, current, error);
+    if (error) {
+        // Could not move it: keep using the old location rather than start empty.
+        return legacy.string();
+    }
+    for (const char* suffix : { "-wal", "-shm" }) {
+        const std::filesystem::path from(legacy.string() + suffix);
+        const std::filesystem::path to(current.string() + suffix);
+        std::error_code sideError;
+        if (!std::filesystem::exists(from, sideError)) continue;
+        std::filesystem::rename(from, to, sideError);
+        if (sideError) {
+            std::filesystem::copy_file(from, to,
+                std::filesystem::copy_options::overwrite_existing, sideError);
+        }
+    }
+    return current.string();
 }
 
 } // namespace smm

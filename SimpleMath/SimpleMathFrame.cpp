@@ -5,11 +5,11 @@
 // PLEASE DO *NOT* EDIT THIS FILE!
 ///////////////////////////////////////////////////////////////////////////
 
-#include "SimpleMentalMathFrame.h"
+#include "SimpleMathFrame.h"
 
 ///////////////////////////////////////////////////////////////////////////
 
-SimpleMentalMathFrame::SimpleMentalMathFrame(wxWindow* parent, wxWindowID id, const wxString& title, const wxPoint& pos, const wxSize& size, long style) : wxFrame(parent, id, title, pos, size, style)
+SimpleMathFrame::SimpleMathFrame(wxWindow* parent, wxWindowID id, const wxString& title, const wxPoint& pos, const wxSize& size, long style) : wxFrame(parent, id, title, pos, size, style)
 {
 	this->SetSizeHints(wxDefaultSize, wxDefaultSize);
 
@@ -18,6 +18,6 @@ SimpleMentalMathFrame::SimpleMentalMathFrame(wxWindow* parent, wxWindowID id, co
 	this->Centre(wxBOTH);
 }
 
-SimpleMentalMathFrame::~SimpleMentalMathFrame()
+SimpleMathFrame::~SimpleMathFrame()
 {
 }

@@ -58,10 +58,12 @@ int main(int argc, char** argv) {
         return ShowError(u8"Dear ImGui SDL3 后端初始化失败。");
     }
 
-    char* preferencePath = SDL_GetPrefPath("SimpleMentalMath", "MentalMath");
-    std::string databasePath = preferencePath ? preferencePath : "";
+    // Data lives in the SimpleMath folder; a database left by the previous
+    // project name is moved there on first launch.
+    char* preferencePath = SDL_GetPrefPath("SimpleMath", "SimpleMath");
+    const std::string directory = preferencePath ? preferencePath : "";
     SDL_free(preferencePath);
-    databasePath += "mental_math.db";
+    const std::string databasePath = smm::ResolveDatabasePath(directory);
 
     smm::App app;
     if (!app.Initialize(window, databasePath, displayScale)) {

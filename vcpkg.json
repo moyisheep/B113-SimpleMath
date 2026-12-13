@@ -1,5 +1,5 @@
 {
-  "name": "simple-mental-math",
+  "name": "simplemath",
   "version-string": "1.0.0",
   "description": "Cross-platform mental arithmetic trainer built with SDL3, Dear ImGui and SQLite.",
   "dependencies": [

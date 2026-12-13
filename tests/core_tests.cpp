@@ -324,6 +324,48 @@ void TestDatabase() {
     std::filesystem::remove(shm);
 }
 
+// A database left by the previous project name must be moved to the new
+// location on first launch, with its write-ahead files, and left alone once
+// the new database exists.
+void TestDatabaseMigration() {
+    const auto root = std::filesystem::current_path() / "core-test" / "migration";
+    std::filesystem::remove_all(root);
+    const auto roaming = root / "Roaming";
+    const auto currentDirectory = roaming / "SimpleMath" / "SimpleMath";
+    const auto legacyDirectory = roaming / "SimpleMentalMath" / "MentalMath";
+    std::filesystem::create_directories(currentDirectory);
+    std::filesystem::create_directories(legacyDirectory);
+    const std::string directory = currentDirectory.string() + "\\"; // SDL returns a trailing separator
+    const auto current = currentDirectory / "simplemath.db";
+    const auto legacy = legacyDirectory / "mental_math.db";
+    const auto write = [](const std::filesystem::path& path, const std::string& text) {
+        std::ofstream stream(path, std::ios::binary);
+        stream << text;
+    };
+    const auto read = [](const std::filesystem::path& path) {
+        std::ifstream stream(path, std::ios::binary);
+        std::ostringstream buffer;
+        buffer << stream.rdbuf();
+        return buffer.str();
+    };
+
+    Check(smm::ResolveDatabasePath(directory) == current.string(),
+        "没有旧数据库时应使用新位置");
+    write(legacy, "old");
+    write(std::filesystem::path(legacy.string() + "-wal"), "w");
+    write(std::filesystem::path(legacy.string() + "-shm"), "s");
+    Check(smm::ResolveDatabasePath(directory) == current.string(), "旧数据库应被迁到新位置");
+    Check(std::filesystem::exists(current) && !std::filesystem::exists(legacy), "旧数据库文件应被移走");
+    Check(read(current) == "old", "迁移后内容必须不变");
+    Check(std::filesystem::exists(std::filesystem::path(current.string() + "-wal"))
+        && !std::filesystem::exists(std::filesystem::path(legacy.string() + "-wal")),
+        "日志文件应一起迁移");
+    write(legacy, "again");
+    Check(smm::ResolveDatabasePath(directory) == current.string(), "新数据库存在时不应再迁移");
+    Check(std::filesystem::exists(legacy), "新数据库存在时旧文件应保持原样");
+    std::filesystem::remove_all(root);
+}
+
 // Every non-ASCII character used by the sources must be listed in UiGlyphs.h,
 // otherwise it would show up as a question mark in the interface.
 void TestGlyphCoverage() {
@@ -377,6 +419,7 @@ int main() {
     TestProgression();
     TestRetryAndContinuous();
     TestDatabase();
+    TestDatabaseMigration();
     TestGlyphCoverage();
     if (failures != 0) {
         std::cerr << failures << " 项核心测试失败\n";

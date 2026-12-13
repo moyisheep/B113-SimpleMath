@@ -115,4 +115,10 @@ private:
     std::string lastError_;
 };
 
+// Returns the database file to use inside `preferenceDirectory` (the folder
+// SDL_GetPrefPath returns). A database left by the previous project name is
+// moved there on first use, so experience and history are kept. If it cannot
+// be moved, the old location is returned.
+std::string ResolveDatabasePath(const std::string& preferenceDirectory);
+
 } // namespace smm

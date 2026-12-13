@@ -22,6 +22,7 @@
     <ClInclude Include="App.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="Theme.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="Effects.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="UiGlyphs.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="Training.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="Database.h"><Filter>头文件</Filter></ClInclude>
   </ItemGroup>

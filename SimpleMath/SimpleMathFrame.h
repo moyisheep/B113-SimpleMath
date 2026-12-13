@@ -28,9 +28,9 @@
 ///////////////////////////////////////////////////////////////////////////
 
 ///////////////////////////////////////////////////////////////////////////////
-/// Class SimpleMentalMathFrame
+/// Class SimpleMathFrame
 ///////////////////////////////////////////////////////////////////////////////
-class SimpleMentalMathFrame : public wxFrame
+class SimpleMathFrame : public wxFrame
 {
 private:
 	PracticePanel* m_practicePanel;
@@ -38,9 +38,9 @@ protected:
 
 public:
 
-	SimpleMentalMathFrame(wxWindow* parent, wxWindowID id = wxID_ANY, const wxString& title = wxEmptyString, const wxPoint& pos = wxDefaultPosition, const wxSize& size = wxSize(500, 300), long style = wxDEFAULT_FRAME_STYLE | wxTAB_TRAVERSAL);
+	SimpleMathFrame(wxWindow* parent, wxWindowID id = wxID_ANY, const wxString& title = wxEmptyString, const wxPoint& pos = wxDefaultPosition, const wxSize& size = wxSize(500, 300), long style = wxDEFAULT_FRAME_STYLE | wxTAB_TRAVERSAL);
 
-	~SimpleMentalMathFrame();
+	~SimpleMathFrame();
 
 };
 

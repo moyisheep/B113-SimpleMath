@@ -14,7 +14,7 @@
     <VCProjectVersion>16.0</VCProjectVersion>
     <Keyword>Win32Proj</Keyword>
     <ProjectGuid>{0429f662-fa37-471d-8490-d739be4c1fdf}</ProjectGuid>
-    <RootNamespace>SimpleMentalMath</RootNamespace>
+    <RootNamespace>SimpleMath</RootNamespace>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
     <VcpkgEnableManifest>false</VcpkgEnableManifest>
     <VcpkgTriplet>x64-windows</VcpkgTriplet>
@@ -98,6 +98,7 @@
     <ClInclude Include="App.h" />
     <ClInclude Include="Theme.h" />
     <ClInclude Include="Effects.h" />
+    <ClInclude Include="UiGlyphs.h" />
     <ClInclude Include="Training.h" />
     <ClInclude Include="Database.h" />
   </ItemGroup>
