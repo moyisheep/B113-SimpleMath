@@ -426,13 +426,13 @@ void RealInputChecks(Harness& h) {
     RealInput::Raise(h.window);
     h.Wait(0.3);
 
-    RealInput::MoveTo(h.window, app.TestNavCenter(2));
+    RealInput::MoveTo(h.window, app.TestNavCenter(1));
     h.Wait(0.2);
     RealInput::Button(MOUSEEVENTF_LEFTDOWN);
     h.Wait(0.12); // a human press lasts several frames
     RealInput::Button(MOUSEEVENTF_LEFTUP);
     h.Wait(0.3);
-    Check(app.TestPage() == 2, "real click: the statistics page must open");
+    Check(app.TestPage() == 1, "real click: the statistics page must open");
 
     RealInput::MoveTo(h.window, app.TestNavCenter(0));
     h.Wait(0.2);
@@ -701,9 +701,9 @@ void RunChecks(Harness& h) {
 
     Trace("settings");
     // Settings: a page of its own, reached from the header; Escape goes back.
-    h.Click(app.TestNavCenter(4));
+    h.Click(app.TestNavCenter(3));
     h.Frames(2);
-    Check(app.TestPage() == 4, "the settings button must open the settings page");
+    Check(app.TestPage() == 3, "the settings button must open the settings page");
     // ImGui reports duplicate identifiers when the mouse hovers the offending
     // control, so sweep the pointer across every tab of the page.
     {
@@ -742,16 +742,16 @@ void RunChecks(Harness& h) {
     h.Frames(2);
     Check(app.TestPage() == 0, "Escape must return to practice");
     Check(h.AnswerActive(), "leaving the settings must return focus to the answer field");
-    h.Click(app.TestNavCenter(4));
+    h.Click(app.TestNavCenter(3));
     h.Frames(2);
-    Check(app.TestPage() == 4, "the settings button must open the settings page again");
+    Check(app.TestPage() == 3, "the settings button must open the settings page again");
     h.Click(app.TestNavCenter(0));
     h.Frames(2);
     Check(app.TestPage() == 0, "clicking Practice must leave the settings");
     Check(h.AnswerActive(), "leaving the settings must return focus to the answer field");
     h.Click(app.TestAccountCenter());
     h.Frames(2);
-    Check(app.TestPage() == 4, "clicking the account name must open the accounts");
+    Check(app.TestPage() == 3, "clicking the account name must open the accounts");
     h.Click(app.TestNavCenter(0));
     h.Frames(2);
     Check(app.TestPage() == 0 && h.AnswerActive(), "Practice must come back with the field focused");
@@ -787,7 +787,7 @@ void RunChecks(Harness& h) {
         h.Type(app.TestQuestion().AnswerText());
     }
     Check((app.TestHonorsEarned() & (1 << 5)) != 0, "seven right in a row must earn the lucky star");
-    h.Click(app.TestNavCenter(2));
+    h.Click(app.TestNavCenter(1));
     h.Frames(3);
     Check(HasWindow("SimpleMathRoot/MainContent"), "the statistics page must be reachable");
     Check(app.TestBestStreak() >= 5, "the statistics must show the best streak, not zero");
@@ -798,7 +798,7 @@ void RunChecks(Harness& h) {
     h.Click(app.TestHonorCenter(5));
     h.Frames(3);
     Check(app.TestWorn() == -1, "wearing it again must take it off");
-    h.Click(app.TestNavCenter(3));
+    h.Click(app.TestNavCenter(2));
     h.Frames(3);
     Check(app.TestHistoryCount() == app.TestAnswered() + app.TestSkipped(),
         "history must list every submitted answer and every question passed over");
@@ -872,53 +872,42 @@ void RunChecks(Harness& h) {
     }
     app.TestSetSubject(smm::Subject::Mixed, 0);
 
-    Trace("quick row");
-    // The quick row over the question picks the four rules; the library has the rest.
-    h.Wait(0.3);
-    h.Click(app.TestQuickCenter(1));
+    Trace("card");
+    // The training settings pick what is practised: a topic with a tap, a
+    // whole subject with one more, and everything again with the last.
+    app.TestOpenCard(static_cast<int>(smm::Subject::Arithmetic));
     h.Frames(3);
-    Check(app.TestTopics().size() == 1 && app.TestPicked(1), "the quick row must pick addition out of everything");
-    h.Click(app.TestQuickCenter(2));
+    h.Wait(0.3); // the card fades in over 0.16 s
+    h.Click(app.TestCardTopicCenter(1));
     h.Frames(3);
-    Check(app.TestTopics().size() == 2 && app.TestPicked(2), "the quick row must add a second rule");
-    h.Click(app.TestQuickCenter(1));
+    Check(app.TestTopics().size() == 1 && app.TestPicked(1), "a topic chip must pick that topic out of everything");
+    h.Click(app.TestCardTopicCenter(2));
     h.Frames(3);
-    Check(app.TestTopics().size() == 1 && !app.TestPicked(1), "the quick row must take a rule off again");
-    h.Click(app.TestQuickCenter(0));
+    Check(app.TestTopics().size() == 2 && app.TestPicked(2), "a second topic chip must join the pick");
+    h.Click(app.TestCardSubjectCenter(static_cast<int>(smm::Subject::Units)));
     h.Frames(3);
-    Check(app.TestTopics().empty(), "the quick row must go back to everything");
-    Check(h.AnswerActive(), "the quick row must leave the answer field focused");
-
-    Trace("library");
-    // The library page: a tile is picked and unpicked, a whole subject is
-    // picked, and the search narrows what is shown.
-    app.TestOpenLibrary(static_cast<int>(smm::Subject::Units));
+    Check(app.TestTopics().size() == 2, "a subject chip must only show its topics");
+    h.Click(app.TestCardAllCenter());
     h.Frames(3);
-    Check(app.TestPage() == 1, "the library page must open");
-    Check(app.TestLibraryShown() >= 6, "the library must list the topics of a subject");
-    h.Click(app.TestLibraryTileCenter(smm::FindTopic(100)->id));
+    Check(static_cast<int>(app.TestTopics().size()) == 2 + smm::TopicsInSubject(smm::Subject::Units),
+        "the all chip must take the whole subject in");
+    h.Click(app.TestCardAllCenter());
     h.Frames(3);
-    Check(app.TestTopics().size() == 1 && app.TestPicked(smm::FindTopic(100)->id),
-        "a tile of the library must be picked");
-    h.Click(app.TestLibraryTileCenter(smm::FindTopic(101)->id));
+    Check(app.TestTopics().size() == 2, "the all chip must take the whole subject out again");
+    h.Click(app.TestCardSubjectCenter(static_cast<int>(smm::Subject::Arithmetic)));
     h.Frames(3);
-    Check(app.TestTopics().size() == 2, "a second tile must join the pick");
-    h.Click(app.TestLibrarySelectAllCenter());
+    h.Click(app.TestCardAllCenter());
     h.Frames(3);
-    Check(static_cast<int>(app.TestTopics().size()) == smm::TopicsInSubject(smm::Subject::Units),
-        "select all must pick every topic of the subject");
-    h.Click(app.TestLibraryClearCenter());
+    Check(static_cast<int>(app.TestTopics().size()) == smm::kOperationCount - 1
+        && app.TestQuestion().subject == smm::Subject::Arithmetic,
+        "the all chip must leave the subject on its own");
+    h.Click(app.TestCardAllCenter());
     h.Frames(3);
-    Check(app.TestTopics().empty(), "clearing the last subject must go back to everything");
-    app.TestSetLibrarySearch(u8"圆");
+    Check(app.TestTopics().empty(), "taking the last subject off must go back to everything");
+    h.Shot("07a-training-panel");
+    app.TestTrainingPanel(false);
     h.Frames(3);
-    Check(app.TestLibraryShown() == 0, "the search must narrow the tiles to the matches");
-    app.TestSetLibrarySearch("");
-    h.Frames(3);
-    h.Shot("07-library");
-    h.Click(app.TestNavCenter(0));
-    h.Frames(3);
-    Check(app.TestPage() == 0 && h.AnswerActive(), "practice must come back from the library");
+    Check(h.AnswerActive(), "closing the training settings must leave the field focused");
 
     Trace("multi");
     // Several operations at once: only the chosen ones come up, and all of them do.
@@ -999,7 +988,7 @@ void RunChecks(Harness& h) {
     h.Shot("15-account");
     Trace("rename");
     // On the page itself: click 改名, clear the field, type a name, Enter.
-    h.Click(app.TestNavCenter(4));
+    h.Click(app.TestNavCenter(3));
     h.Frames(2);
     app.TestSetSettingsTab(0);
     h.Frames(3);
@@ -1098,7 +1087,7 @@ void RunChecks(Harness& h) {
     h.Wait(0.5);
     h.Shot("13b-small-level-up");
     h.Wait(2.6);
-    h.Click(app.TestNavCenter(4));
+    h.Click(app.TestNavCenter(3));
     h.Frames(3);
     h.Shot("13c-small-settings");
     h.Click(app.TestNavCenter(0));
@@ -1161,13 +1150,7 @@ void RunLayoutShots(Harness& h) {
     };
 
     // Navigation, in the order the header shows it.
-    enum { kPractice = 0, kLibrary = 1, kStatistics = 2, kHistory = 3, kSettings = 4 };
-    auto library = [&](int subject) {
-        app.TestOpenLibrary(subject);
-        h.Frames(3);
-        h.Leave();
-        h.Frames(2);
-    };
+    enum { kPractice = 0, kStatistics = 1, kHistory = 2, kSettings = 3 };
     // The foot of a page, which is below the fold on a first look.
     auto bottom = [&]() {
         const ImGuiViewport* view = ImGui::GetMainViewport();
@@ -1192,14 +1175,6 @@ void RunLayoutShots(Harness& h) {
     language(smm::Language::Chinese);
     training(false);
     h.Frames(3);
-    page(kLibrary);
-    h.Shot("L06-library");
-    library(0);
-    h.Shot("L07-library-all");
-    language(smm::Language::English);
-    h.Shot("L08-library-en");
-    language(smm::Language::Chinese);
-    library(1);
     page(kSettings);
     h.Shot("L09-settings-account");
     app.TestSetSettingsTab(1);
@@ -1257,8 +1232,6 @@ void RunLayoutShots(Harness& h) {
     h.Shot("L20-small-training");
     training(false);
     h.Frames(3);
-    page(kLibrary);
-    h.Shot("L21-small-library");
     page(kSettings);
     h.Shot("L22-small-settings");
     app.TestSetSettingsTab(1);
@@ -1283,8 +1256,6 @@ void RunLayoutShots(Harness& h) {
     h.Shot("L27-dark-training");
     training(false);
     h.Frames(3);
-    page(kLibrary);
-    h.Shot("L28-dark-library");
     page(kSettings);
     h.Shot("L29-dark-settings");
     page(kStatistics);

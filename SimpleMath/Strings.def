@@ -2,7 +2,6 @@
 // The enum in Strings.h and the table in Strings.cpp are both generated from
 // this file, so an identifier can never be missing a translation.
 SMM_TEXT(T_NavPractice, "Practice", "练习")
-SMM_TEXT(T_NavLibrary, "Library", "题库")
 SMM_TEXT(T_NavStatistics, "Statistics", "统计")
 SMM_TEXT(T_NavHistory, "History", "历史")
 SMM_TEXT(T_NavSettings, "Settings", "设置")
@@ -180,23 +179,11 @@ SMM_TEXT(T_CardDisplay, "Language and look", "语言与外观")
 // Training settings, over the stage
 SMM_TEXT(T_TrainingSettings, "Training", "训练设置")
 SMM_TEXT(T_TrainingLibrary, "Library", "题库")
-SMM_TEXT(T_ChangeLibrary, "Change", "更换")
-
-// Library page
-SMM_TEXT(T_LibraryTitle, "Question library", "题库")
-SMM_TEXT(T_LibraryNote, "Pick the topics you want. Pick none and everything takes its turn.", "挑你想练的题型；一个都不挑，就全部轮着来。")
-SMM_TEXT(T_StartPractice, "Start practising", "开始练习")
 SMM_TEXT(T_PickAll, "All %d topics", "全部 %d 个题型")
 SMM_TEXT(T_PickCount, "%d topics", "%d 个题型")
 SMM_TEXT(T_ResetPick, "Back to all", "恢复全部")
-SMM_TEXT(T_SearchTopics, "Search topics", "搜索题型")
-SMM_TEXT(T_AllSubjectsRail, "All subjects", "所有学科")
-SMM_TEXT(T_SelectAll, "Select all", "全选")
-SMM_TEXT(T_ClearAll, "Clear", "清空")
-SMM_TEXT(T_NoMatch, "No topic matches.", "没有匹配的题型。")
-SMM_TEXT(T_FromLevel, "From level %d", "%d 级起")
-SMM_TEXT(T_QuickMore, "More…", "更多…")
 SMM_TEXT(T_ListSeparator, ", ", "、")
+SMM_TEXT(T_Subject, "Subject", "学科")
 SMM_TEXT(T_TrainingHint, "Every change brings a new question at once.", "改动立即生效，题目随之更换。")
 SMM_TEXT(T_TrainingCloseHint, "Esc or a click outside closes this; so does typing an answer.", "Esc 或点空白处关闭；直接答题也会关闭。")
 SMM_TEXT(T_Topic, "Topic", "题型")

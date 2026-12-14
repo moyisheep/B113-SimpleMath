@@ -51,11 +51,6 @@ int DigitCount(long long value) {
     return digits;
 }
 
-// The part of a number after the decimal point, always in [0, 1).
-float Frac(float value) {
-    return value - std::floor(value);
-}
-
 // Digits with at most one decimal point.
 bool ParseAnswer(const char* text, double& value) {
     if (text[0] == '\0') return false;
@@ -836,8 +831,6 @@ void App::Render() {
         RenderPractice(layout);
         RenderFooter(layout);
         if (trainingPanel_) RenderTrainingPanel();
-    } else if (page_ == Page::Library) {
-        RenderLibrary(layout);
     } else if (page_ == Page::Statistics) {
         RenderStatistics(layout);
     } else if (page_ == Page::History) {
@@ -919,7 +912,7 @@ void App::AnswerEffect(int answered, unsigned int seed) {
     sparks_.Clear();
     switch (answered % 6) {
     case 0: // dots drifting up from under the box
-        Throw(sparks_, bottom, 12, -1.5708f, 2.2f, 90.0f * s, 230.0f * s, 0.9f, seed, FxShape::Dot, -90.0f, 0.0f);
+        Throw(sparks_, bottom, 9, -1.5708f, 2.2f, 90.0f * s, 230.0f * s, 0.9f, seed, FxShape::Dot, -90.0f, 0.0f);
         break;
     case 1: // one ring
         Ripple(center, now_, 0.55f, halfHeight * 0.6f, halfHeight + 44.0f * s, 2.0f * s, palette_.correct);
@@ -933,9 +926,9 @@ void App::AnswerEffect(int answered, unsigned int seed) {
             now_, 0.55f, 70.0f * s, 2.0f * s, palette_.correct);
         break;
     case 4: // plus signs from the two lower corners
-        Throw(sparks_, ImVec2(slotMin_.x, slotMax_.y), 5, -1.9f, 0.9f, 80.0f * s, 200.0f * s, 0.9f, seed,
+        Throw(sparks_, ImVec2(slotMin_.x, slotMax_.y), 4, -1.9f, 0.9f, 80.0f * s, 200.0f * s, 0.9f, seed,
             FxShape::Plus, -110.0f, 0.0f);
-        Throw(sparks_, ImVec2(slotMax_.x, slotMax_.y), 5, -1.24f, 0.9f, 80.0f * s, 200.0f * s, 0.9f, seed + 7u,
+        Throw(sparks_, ImVec2(slotMax_.x, slotMax_.y), 4, -1.24f, 0.9f, 80.0f * s, 200.0f * s, 0.9f, seed + 7u,
             FxShape::Plus, -110.0f, 0.0f);
         break;
     default: // a rest
@@ -1129,18 +1122,18 @@ void App::RenderHeader(const Layout& layout) {
         ImVec2(origin.x + ImGui::GetWindowWidth() * xpFractionShown_, top + barHeight), Rgba(fill));
 
     // Navigation. Read every frame: the language can change while the window is open.
-    const char* const labels[5] = {
-        Text(T_NavPractice), Text(T_NavLibrary), Text(T_NavStatistics), Text(T_NavHistory), Text(T_NavSettings)
+    const char* const labels[4] = {
+        Text(T_NavPractice), Text(T_NavStatistics), Text(T_NavHistory), Text(T_NavSettings)
     };
-    const Page pages[5] = { Page::Practice, Page::Library, Page::Statistics, Page::History, Page::Settings };
+    const Page pages[4] = { Page::Practice, Page::Statistics, Page::History, Page::Settings };
     const float headingSize = fonts_.heading->FontSize;
     const float bodySize = fonts_.body->FontSize;
     const float padding = 14.0f * s;
     const float tabHeight = 34.0f * s;
     const float spacing = 4.0f * s;
-    float widths[5];
+    float widths[4];
     float total = 0.0f;
-    for (int index = 0; index < 5; ++index) {
+    for (int index = 0; index < 4; ++index) {
         widths[index] = TextWidth(fonts_.body, bodySize, labels[index]) + padding * 2.0f;
         total += widths[index] + (index > 0 ? spacing : 0.0f);
     }
@@ -1218,7 +1211,7 @@ void App::RenderHeader(const Layout& layout) {
 
     float tabX = tabLeft;
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(padding, (tabHeight - bodySize) * 0.5f));
-    for (int index = 0; index < 5; ++index) {
+    for (int index = 0; index < 4; ++index) {
         const bool active = page_ == pages[index];
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette_.surfaceHover);
@@ -1436,30 +1429,6 @@ void App::CloseTrainingPanel() {
     trainingPanel_ = false;
 }
 
-// Every topic of every subject, with one sample question each. Built once:
-// the samples are the same every time the library is opened.
-void App::BuildLibrary() {
-    if (!library_.empty()) return;
-    QuestionGenerator generator(20261214u);
-    for (int subjectIndex = 1; subjectIndex <= kSubjectCount; ++subjectIndex) {
-        const Subject subject = static_cast<Subject>(subjectIndex);
-        for (int id : TopicsOf(subject)) {
-            LibraryTopic topic;
-            topic.id = id;
-            topic.subject = subject;
-            if (subject == Subject::Arithmetic) {
-                topic.example = generator.Generate(static_cast<Operation>(id), 2).Expression();
-            } else {
-                const TopicInfo* info = FindTopic(id);
-                topic.titleId = info->title;
-                topic.minDifficulty = info->minDifficulty;
-                topic.example = generator.Generate(subject, id, std::max(info->minDifficulty, 2)).Expression();
-            }
-            library_.push_back(std::move(topic));
-        }
-    }
-}
-
 // What the pick says in a few words: everything, a few names, or a count.
 std::string App::PickSummary(float maxWidth) const {
     char text[200];
@@ -1479,237 +1448,6 @@ std::string App::PickSummary(float maxWidth) const {
             ? OperationName(static_cast<Operation>(id)) : TopicTitle(id);
     }
     return FitText(fonts_.body, fonts_.body->FontSize, names, maxWidth);
-}
-
-// The library: every topic of every subject as tiles to pick. Nothing picked
-// means everything is practised. One subject is shown at a time, chosen in
-// the rail, or all of them stacked; the search narrows what is shown.
-void App::RenderLibrary(const Layout& layout) {
-    BuildLibrary();
-    const ImVec2 origin = ImGui::GetWindowPos();
-    const float s = uiScale_;
-    const float bodySize = fonts_.body->FontSize;
-    const float bodyLine = bodySize * 1.36f;
-    const float captionSize = fonts_.caption->FontSize;
-    const float captionLine = captionSize * 1.36f;
-    ImDrawList* draw = ImGui::GetWindowDrawList();
-    const float left = origin.x + layout.left;
-    const float right = left + layout.width;
-    const ImVec4 nothing(0.0f, 0.0f, 0.0f, 0.0f);
-
-    // A quiet button: plain text, a faint pill under the pointer.
-    const auto ghost = [&](const char* id, const char* label, float x, float top, float height,
-        const ImVec4& color, float size) {
-        const float width = TextWidth(fonts_.body, size, label) + 24.0f * s;
-        ImGui::SetCursorScreenPos(ImVec2(x, top));
-        return TextButton(id, label, ImVec2(width, height), color);
-    };
-
-    // Title, the way back to the question, and a line of small print.
-    ImGui::SetCursorScreenPos(ImVec2(left, origin.y + layout.top));
-    ImGui::PushFont(fonts_.heading);
-    ImGui::TextUnformatted(Text(T_LibraryTitle));
-    ImGui::PopFont();
-    {
-        const float width = TextWidth(fonts_.body, bodySize, Text(T_StartPractice)) + 24.0f * s;
-        if (ghost("##start", Text(T_StartPractice), right - width, origin.y + layout.top - 3.0f * s,
-            38.0f * s, palette_.accent, bodySize)) {
-            Navigate(Page::Practice);
-        }
-        // The one action on the page that is meant to be found: a thin outline.
-        const ImVec2 boxMin = ImGui::GetItemRectMin();
-        const ImVec2 boxMax = ImGui::GetItemRectMax();
-        draw->AddRect(boxMin, boxMax, Rgba(WithAlpha(palette_.accent, 0.55f)), 19.0f * s, ImDrawFlags_None, 1.0f);
-    }
-    ImGui::SetCursorScreenPos(ImVec2(left, ImGui::GetCursorScreenPos().y));
-    ImGui::TextDisabled("%s", Text(T_LibraryNote));
-
-    // Search at the left, what is picked at the right.
-    const float searchTop = ImGui::GetCursorScreenPos().y + 12.0f * s;
-    ImGui::SetCursorScreenPos(ImVec2(left, searchTop));
-    ImGui::PushStyleColor(ImGuiCol_FrameBg, nothing);
-    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, nothing);
-    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, nothing);
-    ImGui::SetNextItemWidth(260.0f * s);
-    ImGui::InputTextWithHint("##search", Text(T_SearchTopics), librarySearch_, sizeof(librarySearch_));
-    const ImVec2 fieldMin = ImGui::GetItemRectMin();
-    const ImVec2 fieldMax = ImGui::GetItemRectMax();
-    ImGui::PopStyleColor(3);
-    draw->AddLine(ImVec2(fieldMin.x, fieldMax.y), ImVec2(fieldMax.x, fieldMax.y),
-        Rgba(ImGui::IsItemActive() ? palette_.accent : palette_.hairline), 1.0f);
-
-    const float resetWidth = TextWidth(fonts_.body, bodySize, Text(T_ResetPick)) + 24.0f * s;
-    const float summaryRight = configuration_.topics.empty() ? right : right - resetWidth - 2.0f * s;
-    const std::string summary = PickSummary(summaryRight - fieldMax.x - 20.0f * s);
-    DrawRight(draw, fonts_.body, bodySize, summaryRight,
-        searchTop + (fieldMax.y - fieldMin.y - bodyLine) * 0.5f, Rgba(palette_.inkSoft), summary.c_str());
-    if (!configuration_.topics.empty()
-        && ghost("##reset", Text(T_ResetPick), right - resetWidth, searchTop + 1.0f * s,
-            fieldMax.y - fieldMin.y - 2.0f * s, palette_.accent, bodySize)) {
-        SetPick({});
-    }
-
-    // The rail: which subject is shown, and how much of it is picked.
-    const float bodyTop = fieldMax.y + 22.0f * s;
-    const float railWidth = 150.0f * s;
-    const float railRow = 32.0f * s;
-    const std::string needle = Lowered(librarySearch_);
-    for (int index = 0; index <= kSubjectCount; ++index) {
-        const float top = bodyTop + index * railRow;
-        const bool active = librarySubject_ == index;
-        ImGui::SetCursorScreenPos(ImVec2(left, top));
-        ImGui::PushID(index);
-        const bool clicked = ImGui::InvisibleButton("##rail", ImVec2(railWidth, railRow));
-        const ImVec2 boxMin = ImGui::GetItemRectMin();
-        if (ImGui::IsItemHovered() && !active) {
-            draw->AddRectFilled(boxMin, ImVec2(boxMin.x + railWidth, boxMin.y + railRow),
-                Rgba(palette_.surfaceHover), 8.0f * s);
-        }
-        if (active) {
-            draw->AddRectFilled(ImVec2(boxMin.x, boxMin.y + 9.0f * s),
-                ImVec2(boxMin.x + 3.0f * s, boxMin.y + railRow - 9.0f * s), Rgba(palette_.accent), 1.5f * s);
-        }
-        const char* name = index == 0 ? Text(T_AllSubjectsRail) : SubjectName(static_cast<Subject>(index));
-        draw->AddText(fonts_.body, bodySize, ImVec2(boxMin.x + 14.0f * s, boxMin.y + (railRow - bodyLine) * 0.5f),
-            Rgba(active ? palette_.accent : palette_.inkSoft), name);
-        int total = 0;
-        int picked = 0;
-        for (const LibraryTopic& topic : library_) {
-            if (index != 0 && static_cast<int>(topic.subject) != index) continue;
-            ++total;
-            if (IsPicked(topic.id)) ++picked;
-        }
-        char count[32];
-        std::snprintf(count, sizeof(count), "%d/%d", picked, total);
-        DrawRight(draw, fonts_.caption, captionSize, boxMin.x + railWidth - 10.0f * s,
-            boxMin.y + (railRow - captionLine) * 0.5f, Rgba(palette_.muted), count);
-        if (clicked) librarySubject_ = index;
-        ImGui::PopID();
-    }
-
-    // The tiles, in the only scrollbar on the page.
-    const float gridLeft = left + railWidth + 30.0f * s;
-    ImGui::SetCursorScreenPos(ImVec2(gridLeft, bodyTop));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, nothing);
-    ImGui::BeginChild("LibraryGrid", ImVec2(right - gridLeft, ImGui::GetContentRegionAvail().y));
-    ImDrawList* grid = ImGui::GetWindowDrawList();
-    const ImVec2 gridOrigin = ImGui::GetWindowPos();
-    const float gridWidth = ImGui::GetContentRegionAvail().x;
-    const float gap = 10.0f * s;
-    const float tileHeight = 88.0f * s;
-    const float headerHeight = 40.0f * s;
-    const int columns = std::clamp(static_cast<int>((gridWidth + gap) / (200.0f * s)), 1, 4);
-    const float tileWidth = (gridWidth - gap * (columns - 1)) / columns;
-    float y = 0.0f;
-    bool any = false;
-    tileCenters_.clear();
-    libraryShown_ = 0;
-    for (int subjectIndex = 1; subjectIndex <= kSubjectCount; ++subjectIndex) {
-        if (librarySubject_ != 0 && librarySubject_ != subjectIndex) continue;
-        const Subject subject = static_cast<Subject>(subjectIndex);
-        std::vector<const LibraryTopic*> shown;
-        std::vector<int> ids;
-        for (const LibraryTopic& topic : library_) {
-            if (topic.subject != subject) continue;
-            ids.push_back(topic.id);
-            // The name is read every time, so it follows the language.
-            const std::string title = topic.subject == Subject::Arithmetic
-                ? OperationName(static_cast<Operation>(topic.id)) : Text(topic.titleId);
-            if (needle.empty() || Lowered(title).find(needle) != std::string::npos) {
-                shown.push_back(&topic);
-            }
-        }
-        if (shown.empty()) continue;
-        any = true;
-
-        // The subject, with the two things that can be done to all of it.
-        const float headerTop = gridOrigin.y + y;
-        grid->AddText(fonts_.body, bodySize, ImVec2(gridOrigin.x, headerTop + (headerHeight - bodyLine) * 0.5f),
-            Rgba(palette_.ink), SubjectName(subject));
-        const float clearWidth = TextWidth(fonts_.caption, captionSize, Text(T_ClearAll)) + 24.0f * s;
-        const float selectWidth = TextWidth(fonts_.caption, captionSize, Text(T_SelectAll)) + 24.0f * s;
-        ImGui::PushID(subjectIndex);
-        if (ghost("##clear", Text(T_ClearAll), gridOrigin.x + gridWidth - clearWidth, headerTop + 4.0f * s,
-            headerHeight - 8.0f * s, palette_.muted, captionSize)) {
-            std::vector<int> kept;
-            for (int id : configuration_.topics) {
-                if (TopicSubject(id) != subject) kept.push_back(id);
-            }
-            SetPick(std::move(kept));
-        }
-        if (ghost("##select", Text(T_SelectAll), gridOrigin.x + gridWidth - clearWidth - selectWidth,
-            headerTop + 4.0f * s, headerHeight - 8.0f * s, palette_.muted, captionSize)) {
-            std::vector<int> merged = configuration_.topics;
-            merged.insert(merged.end(), ids.begin(), ids.end());
-            SetPick(std::move(merged));
-        }
-        selectAllCenter_ = ImVec2(gridOrigin.x + gridWidth - clearWidth - selectWidth * 0.5f,
-            headerTop + headerHeight * 0.5f);
-        clearCenter_ = ImVec2(gridOrigin.x + gridWidth - clearWidth * 0.5f, headerTop + headerHeight * 0.5f);
-        ImGui::PopID();
-        y += headerHeight;
-
-        for (std::size_t index = 0; index < shown.size(); ++index) {
-            const LibraryTopic& topic = *shown[index];
-            const float x = gridOrigin.x + static_cast<float>(index % columns) * (tileWidth + gap);
-            const float top = gridOrigin.y + y + static_cast<float>(index / columns) * (tileHeight + gap);
-            const bool picked = IsPicked(topic.id);
-            ImGui::SetCursorScreenPos(ImVec2(x, top));
-            ImGui::PushID(topic.id);
-            const bool clicked = ImGui::InvisibleButton("##tile", ImVec2(tileWidth, tileHeight));
-            const bool hovered = ImGui::IsItemHovered();
-            const ImVec2 boxMin = ImGui::GetItemRectMin();
-            const ImVec2 boxMax = ImGui::GetItemRectMax();
-            // A picked tile is an outline in the accent with a faint tint; an
-            // unpicked one is a hairline, so the page never fills with blocks.
-            if (picked || hovered) {
-                grid->AddRectFilled(boxMin, boxMax,
-                    Rgba(picked ? WithAlpha(palette_.accent, 0.09f) : palette_.surfaceHover), 10.0f * s);
-            }
-            grid->AddRect(boxMin, boxMax, Rgba(picked ? WithAlpha(palette_.accent, 0.7f) : palette_.hairline),
-                10.0f * s, ImDrawFlags_None, picked ? 1.5f * s : 1.0f);
-            const std::string name = topic.subject == Subject::Arithmetic
-                ? OperationName(static_cast<Operation>(topic.id)) : Text(topic.titleId);
-            const std::string title = FitText(fonts_.body, bodySize, name, tileWidth - 44.0f * s);
-            grid->AddText(fonts_.body, bodySize, ImVec2(boxMin.x + 14.0f * s, boxMin.y + 12.0f * s),
-                Rgba(picked ? palette_.accent : palette_.ink), title.c_str());
-            if (picked) {
-                const float markX = boxMax.x - 22.0f * s;
-                const float markY = boxMin.y + 20.0f * s;
-                grid->AddLine(ImVec2(markX - 5.0f * s, markY), ImVec2(markX - 1.5f * s, markY + 3.5f * s),
-                    Rgba(palette_.accent), 1.8f * s);
-                grid->AddLine(ImVec2(markX - 1.5f * s, markY + 3.5f * s), ImVec2(markX + 5.0f * s, markY - 4.0f * s),
-                    Rgba(palette_.accent), 1.8f * s);
-            }
-            const float sampleSize = 21.0f * s;
-            const std::string sample = FitText(fonts_.hero, sampleSize, topic.example, tileWidth - 28.0f * s);
-            grid->AddText(fonts_.hero, sampleSize, ImVec2(boxMin.x + 14.0f * s, boxMin.y + 14.0f * s + bodyLine),
-                Rgba(palette_.inkSoft), sample.c_str());
-            if (topic.minDifficulty > 1) {
-                char from[64];
-                std::snprintf(from, sizeof(from), Text(T_FromLevel), topic.minDifficulty);
-                grid->AddText(fonts_.caption, captionSize,
-                    ImVec2(boxMin.x + 14.0f * s, boxMax.y - 12.0f * s - captionLine), Rgba(palette_.muted), from);
-            }
-            if (clicked) TogglePick(topic.id);
-            tileCenters_.emplace_back(topic.id,
-                ImVec2((boxMin.x + boxMax.x) * 0.5f, (boxMin.y + boxMax.y) * 0.5f));
-            ++libraryShown_;
-            ImGui::PopID();
-        }
-        y += static_cast<float>((shown.size() + columns - 1) / columns) * (tileHeight + gap) + 14.0f * s;
-    }
-    if (!any) {
-        ImGui::SetCursorPos(ImVec2(0.0f, y + 8.0f * s));
-        ImGui::TextDisabled("%s", Text(T_NoMatch));
-        y += bodyLine + 16.0f * s;
-    }
-    ImGui::SetCursorPos(ImVec2(0.0f, y));
-    ImGui::Dummy(ImVec2(gridWidth, 1.0f));
-    ImGui::EndChild();
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar();
 }
 
 // Everything about how the questions are asked, as a card over the stage. It
@@ -1775,6 +1513,12 @@ void App::RenderTrainingPanel() {
     };
 
     ChipFlow flow;
+    const auto itemCenter = [] {
+        const ImVec2 boxMin = ImGui::GetItemRectMin();
+        const ImVec2 boxMax = ImGui::GetItemRectMax();
+        return ImVec2((boxMin.x + boxMax.x) * 0.5f, (boxMin.y + boxMax.y) * 0.5f);
+    };
+    cardTopicCenters_.clear();
     // Lays the card out and draws it, or only measures it when `measure` is
     // set. Returns the height of the content.
     const auto content = [&](bool measure) {
@@ -1827,25 +1571,64 @@ void App::RenderTrainingPanel() {
         };
         const auto end = [&]() { y = flow.Bottom() + groupGap; };
 
-        // What is practised is picked in the library. The card says what the
-        // pick is and leads there.
+        // What is practised. One subject is shown at a time; its topics are
+        // picked with a tap, and nothing picked means everything.
         {
-            const float height = 34.0f * s;
-            const float changeWidth = TextWidth(fonts_.body, bodySize, Text(T_ChangeLibrary)) + 24.0f * s;
+            // The pick in a few words, and the way back to everything.
+            const float height = 30.0f * s;
+            const bool everything = configuration_.topics.empty();
+            const float resetWidth = TextWidth(fonts_.body, bodySize, Text(T_ResetPick)) + 24.0f * s;
             place(labelColumn, y + (height - lineHeight) * 0.5f);
             if (!measure) {
-                const std::string summary = PickSummary(inner - labelColumn - changeWidth - 14.0f * s);
+                const std::string summary = PickSummary(inner - labelColumn - (everything ? 0.0f : resetWidth) - 14.0f * s);
                 ImGui::TextUnformatted(summary.c_str());
-                ImGui::SetCursorPos(ImVec2(padX + inner - changeWidth, y));
-                if (TextButton("library", Text(T_ChangeLibrary), ImVec2(changeWidth, height), palette_.accent)) {
-                    CloseTrainingPanel();
-                    Navigate(Page::Library);
+                if (!everything) {
+                    ImGui::SetCursorPos(ImVec2(padX + inner - resetWidth, y));
+                    if (TextButton("reset", Text(T_ResetPick), ImVec2(resetWidth, height), palette_.accent)) {
+                        SetPick({});
+                    }
                 }
             }
             place(0.0f, y + (height - lineHeight) * 0.5f);
             if (!measure) ImGui::TextDisabled("%s", Text(T_TrainingLibrary));
             y += height + groupGap;
         }
+        // The subjects are tabs: they show a subject, they do not pick it.
+        begin(Text(T_Subject));
+        for (int index = 1; index <= kSubjectCount; ++index) {
+            if (flow.Chip("subject", SubjectName(static_cast<Subject>(index)), browseSubject_ == index)) {
+                browseSubject_ = index;
+            }
+            if (!measure) cardSubjectCenter_[index] = itemCenter();
+        }
+        end();
+        // The topics of that subject. "All" takes the whole subject in or out.
+        begin(Text(T_Topic));
+        {
+            const Subject subject = static_cast<Subject>(browseSubject_);
+            const std::vector<int> ids = TopicsOf(subject);
+            int picked = 0;
+            for (int id : ids) {
+                if (IsPicked(id)) ++picked;
+            }
+            const bool whole = picked == static_cast<int>(ids.size());
+            if (flow.Chip("topic", Text(T_AllTopics), whole)) {
+                std::vector<int> next = configuration_.topics;
+                if (whole) {
+                    next.erase(std::remove_if(next.begin(), next.end(), [&](int id) { return TopicSubject(id) == subject; }), next.end());
+                } else {
+                    next.insert(next.end(), ids.begin(), ids.end());
+                }
+                SetPick(std::move(next));
+            }
+            if (!measure) cardAllCenter_ = itemCenter();
+            for (int id : ids) {
+                const char* name = subject == Subject::Arithmetic ? OperationName(static_cast<Operation>(id)) : TopicTitle(id);
+                if (flow.Chip("topic", name, IsPicked(id))) TogglePick(id);
+                if (!measure) cardTopicCenters_.emplace_back(id, itemCenter());
+            }
+        }
+        end();
 
         // A label, a switch between "smart" and a fixed value, a thin track
         // with a round knob, and the value at its end. The question follows
@@ -1911,28 +1694,30 @@ void App::RenderTrainingPanel() {
         }
         if (level.released) settle();
 
-        const SliderRow digits = sliderRow(Text(T_Digits), "auto", Text(T_Auto), configuration_.digits == 0,
-            configuration_.digits, 0, kMaxDigits);
-        if (digits.switchClicked) {
-            SetDigits(0);
-            ApplyQuestionChange();
-        } else if (digits.moved) {
-            SetDigits(digits.value, false);
-            sliderMoved_ = 2;
-        }
-        if (digits.released) settle();
+        // Digits and chains belong to arithmetic: they are only shown while
+        // that is the subject on show, and keep their value otherwise.
+        if (browseSubject_ == static_cast<int>(Subject::Arithmetic)) {
+            const SliderRow digits = sliderRow(Text(T_Digits), "auto", Text(T_Auto), configuration_.digits == 0,
+                configuration_.digits, 0, kMaxDigits);
+            if (digits.switchClicked) {
+                SetDigits(0);
+                ApplyQuestionChange();
+            } else if (digits.moved) {
+                SetDigits(digits.value, false);
+                sliderMoved_ = 2;
+            }
+            if (digits.released) settle();
 
-        // How many operands a question has. Only arithmetic has chains; the
-        // setting is kept whatever is picked.
-        const SliderRow terms = sliderRow(Text(T_Terms), "terms", Text(T_Auto), configuration_.terms == 0,
-            configuration_.terms, 0, kMaxTerms);
-        if (terms.switchClicked) {
-            SetTerms(0);
-        } else if (terms.moved) {
-            SetTerms(terms.value, false);
-            sliderMoved_ = 3;
+            const SliderRow terms = sliderRow(Text(T_Terms), "terms", Text(T_Auto), configuration_.terms == 0,
+                configuration_.terms, 0, kMaxTerms);
+            if (terms.switchClicked) {
+                SetTerms(0);
+            } else if (terms.moved) {
+                SetTerms(terms.value, false);
+                sliderMoved_ = 3;
+            }
+            if (terms.released) settle();
         }
-        if (terms.released) settle();
         rule(y + sectionGap * 0.5f);
         y += sectionGap;
 
@@ -2301,28 +2086,15 @@ void App::RenderPractice(const Layout& layout) {
     }
     const float lift = (1.0f - enter) * 14.0f * s;
 
-    // In the flow: a long streak warms the stage with a soft glow and a few
-    // slow motes. Both come up and leave slowly, so nothing flickers.
-    const float flowTarget = Clamp01((static_cast<float>(session_.streak()) - 3.0f) / 17.0f);
+    // In the flow: a long streak warms the stage with a soft glow. It comes
+    // up and leaves slowly, so nothing flickers, and it stays faint enough
+    // that the question is as easy to read as before.
+    const float flowTarget = Clamp01((static_cast<float>(session_.streak()) - 4.0f) / 16.0f);
     flowGlow_ += (flowTarget - flowGlow_) * std::min(1.0f, frameDelta_ * 1.5f);
     if (flowGlow_ > 0.01f) {
         const ImVec2 glowCenter(centerX, (heroTop + slotMax.y) * 0.5f);
-        for (int layer = 6; layer >= 1; --layer) {
-            draw->AddCircleFilled(glowCenter, (40.0f + layer * 40.0f) * s, Rgba(palette_.accent, 0.011f * flowGlow_), 48);
-        }
-        const float spanY = layout.bottom - layout.top;
-        const float time = static_cast<float>(std::fmod(now_, 3600.0));
-        for (int index = 0; index < 22; ++index) {
-            const float seed = static_cast<float>(index) * 12.9898f;
-            const float h1 = Frac(std::sin(seed) * 43758.5453f);
-            const float h2 = Frac(std::sin(seed + 7.1f) * 12543.123f);
-            const float travel = Frac(h2 + time * (0.012f + 0.018f * h1));
-            const float x = origin.x + layout.left + layout.width * h1 + std::sin(time * 0.6f + seed) * 14.0f * s;
-            const float y = origin.y + layout.top + spanY * (1.0f - travel);
-            // A mote fades in from the bottom and out at the top.
-            const float edge = std::min(1.0f, travel * 6.0f) * std::min(1.0f, (1.0f - travel) * 6.0f);
-            draw->AddCircleFilled(ImVec2(x, y), (1.3f + 1.8f * h2) * s,
-                Rgba(palette_.accent, (0.10f + 0.22f * h1) * flowGlow_ * edge), 8);
+        for (int layer = 5; layer >= 1; --layer) {
+            draw->AddCircleFilled(glowCenter, (40.0f + layer * 44.0f) * s, Rgba(palette_.accent, 0.007f * flowGlow_), 48);
         }
     }
 
@@ -2339,13 +2111,21 @@ void App::RenderPractice(const Layout& layout) {
     draw->AddText(fonts_.hero, size, ImVec2(heroLeft, heroTop + lift), Rgba(palette_.ink, enter),
         expression.c_str());
 
-    ImVec4 tint = wrongHeld_ ? WithAlpha(palette_.wrong, 0.16f) : palette_.accentSoft;
+    // Every key lands with a small thud: the box swells for a moment and
+    // settles, and a right answer gives it a bigger push.
+    const float keyT = static_cast<float>(now_ - lastInputAt_);
+    const float thud = wrongHeld_ ? 0.0f : std::exp(-keyT * 24.0f);
     const float flashT = static_cast<float>(now_ - correctFlashAt_);
+    const float push = flashT >= 0.0f && flashT < 0.32f ? std::sin(3.14159f * flashT / 0.32f) : 0.0f;
+    const float swell = (thud * 2.0f + push * 5.0f) * s;
+    ImVec4 tint = wrongHeld_ ? WithAlpha(palette_.wrong, 0.16f) : palette_.accentSoft;
     if (flashT >= 0.0f && flashT < 0.32f) {
         tint = Mix(WithAlpha(palette_.correct, 0.22f), tint, flashT / 0.32f);
+    } else if (thud > 0.02f) {
+        tint = Mix(tint, WithAlpha(palette_.accent, 0.20f), thud * 0.5f);
     }
-    draw->AddRectFilled(ImVec2(slotMin.x + shake, slotMin.y + lift), ImVec2(slotMax.x + shake, slotMax.y + lift),
-        Rgba(tint, enter), answerSize * 0.2f);
+    draw->AddRectFilled(ImVec2(slotMin.x + shake - swell, slotMin.y + lift - swell),
+        ImVec2(slotMax.x + shake + swell, slotMax.y + lift + swell), Rgba(tint, enter), answerSize * 0.2f + swell);
 
     // Answer field: ImGui owns the input logic, this view draws the text and
     // caret so the native one-pixel caret never shows.
@@ -2378,24 +2158,24 @@ void App::RenderPractice(const Layout& layout) {
 
     const int length = static_cast<int>(std::strlen(answerBuffer_));
     if (length != lastLength_) {
-        const bool typed = length > lastLength_;
         lastLength_ = length;
         lastInputAt_ = now_;
         // Typing means the settings are done: the card goes away, and the
         // digits belong to the question behind it.
         if (trainingPanel_ && length > 0) CloseTrainingPanel();
-        // A key pressed leaves a small ring where the caret now is.
-        if (typed && !wrongHeld_) {
-            const float at = slotLeft + shake + padX + TextWidth(fonts_.hero, answerSize, answerBuffer_);
-            Ripple(ImVec2(at, textTop + lift + answerSize * 0.5f), now_, 0.3f, 3.0f * s, 24.0f * s, 1.2f * s,
-                WithAlpha(palette_.accent, 0.55f));
-        }
     }
     const ImVec2 textOrigin(slotLeft + shake + padX, textTop + lift);
-    draw->PushClipRect(ImVec2(slotMin.x + shake, slotMin.y + lift),
-        ImVec2(slotMax.x + shake, slotMax.y + lift), true);
+    draw->PushClipRect(ImVec2(slotMin.x + shake - swell, slotMin.y + lift - swell - 6.0f * s),
+        ImVec2(slotMax.x + shake + swell, slotMax.y + lift + swell + 6.0f * s), true);
     draw->AddText(fonts_.hero, answerSize, textOrigin,
         Rgba(wrongHeld_ ? palette_.wrong : palette_.ink, wrongHeld_ ? 1.0f : enter), answerBuffer_);
+    // The newest digit lands a little large, then settles.
+    if (thud > 0.02f && length > 0 && !wrongHeld_) {
+        const float grown = answerSize * (1.0f + 0.14f * thud);
+        const float at = textOrigin.x + TextWidth(fonts_.hero, answerSize, answerBuffer_, length - 1);
+        draw->AddText(fonts_.hero, grown, ImVec2(at, textOrigin.y - (grown - answerSize) * 0.5f),
+            Rgba(palette_.ink, enter), answerBuffer_ + length - 1, answerBuffer_ + length);
+    }
     if (!wrongHeld_) {
         int cursor = length;
         if (const ImGuiInputTextState* state = ImGui::GetInputTextState(answerId_)) {
@@ -2412,7 +2192,7 @@ void App::RenderPractice(const Layout& layout) {
                 : std::max(0.0f, 1.0f - (phase - 0.55f) / 0.12f);
         }
         draw->AddRectFilled(ImVec2(caretX, answerBaseline - answerAscent * 0.92f + lift),
-            ImVec2(caretX + 3.0f * s, answerBaseline + answerDescent * 0.25f + lift),
+            ImVec2(caretX + 3.0f * s * (1.0f + 0.6f * thud), answerBaseline + answerDescent * 0.25f + lift),
             Rgba(palette_.accent, enter * caretAlpha), 1.5f * s);
     }
     draw->PopClipRect();
@@ -2461,50 +2241,8 @@ void App::RenderPractice(const Layout& layout) {
     if (contextClicked) OpenTrainingPanel();
     trainingToggleCenter_ = ImVec2(centerX, contextTop + bodyLine * 0.5f);
 
-    // The quick row: the four rules, for the times when only one kind of sum
-    // is wanted, and the way back to everything. The library has the rest.
-    {
-        const float chipHeight = 28.0f * s;
-        const float chipGap = 6.0f * s;
-        const char* const labels[6] = { Text(T_AllTopics), "+", u8"−", u8"×", u8"÷", Text(T_QuickMore) };
-        const int operations[6] = { 0, 1, 2, 3, 4, -1 };
-        const float windowWidth = ImGui::GetWindowWidth();
-        ChipFlow quick;
-        quick.Begin(palette_, 0.0f, windowWidth, 0.0f, chipHeight, chipGap);
-        quick.measure = true;
-        for (int index = 0; index < 6; ++index) quick.Chip("quick", labels[index], false);
-        const float rowWidth = quick.x - quick.gap;
-        quick.measure = false;
-        quick.Begin(palette_, (windowWidth - rowWidth) * 0.5f, windowWidth, layout.top + 6.0f * s,
-            chipHeight, chipGap);
-        const bool everything = configuration_.topics.empty();
-        ImGui::BeginDisabled(trainingPanel_);
-        for (int index = 0; index < 6; ++index) {
-            const bool selected = index == 0 ? everything
-                : (operations[index] > 0 && !everything && IsPicked(operations[index]));
-            if (quick.Chip("quick", labels[index], selected)) {
-                if (index == 0) {
-                    SetPick({});
-                } else if (operations[index] > 0) {
-                    // From "everything", the first pick narrows to that rule.
-                    if (everything) {
-                        SetPick({ operations[index] });
-                    } else {
-                        TogglePick(operations[index]);
-                    }
-                } else {
-                    Navigate(Page::Library);
-                }
-            }
-            if (operations[index] > 0 && ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("%s", OperationName(static_cast<Operation>(operations[index])));
-            }
-            const ImVec2 boxMin = ImGui::GetItemRectMin();
-            const ImVec2 boxMax = ImGui::GetItemRectMax();
-            quickCenter_[index] = ImVec2((boxMin.x + boxMax.x) * 0.5f, (boxMin.y + boxMax.y) * 0.5f);
-        }
-        ImGui::EndDisabled();
-    }
+    // The quick row is gone: what is practised is chosen in the training
+    // settings, one tap away on the label above the question.
 
     // Passing over a question that is not known: it comes back a few
     // questions later, and nothing is counted.
@@ -2779,7 +2517,9 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
             praise.push_back({ count, fonts_.display, displaySize, palette_.accent });
             praise.push_back({ u8"  ", fonts_.heading, headingSize, palette_.accent });
             praise.push_back({ StreakWord(streak), fonts_.heading, headingSize, palette_.accent });
-            Shockwave(praiseAnchor_.y + headingSize * 0.5f, palette_.accent);
+            // The first milestone gets the words only; from ten on, a line of
+            // light runs out from them.
+            if (streak >= 10) Shockwave(praiseAnchor_.y + headingSize * 0.5f, palette_.accent);
             // Every milestone has its own way of celebrating.
             if (streak == 5) {
                 sparks_.Clear();
@@ -3085,10 +2825,6 @@ void App::Navigate(Page page) {
     page_ = page;
     if (page == Page::Practice) {
         focusAnswer_ = true;
-    } else if (page == Page::Library) {
-        // The account that opens the library from the practice page wants to
-        // pick a topic, not to type in the search box.
-        focusSearch_ = false;
     } else if (page == Page::Statistics) {
         RefreshStatistics();
     } else if (page == Page::History) {
@@ -3114,6 +2850,12 @@ void App::SetPick(std::vector<int> topics) {
     std::sort(configuration_.topics.begin(), configuration_.topics.end());
     configuration_.topics.erase(std::unique(configuration_.topics.begin(), configuration_.topics.end()),
         configuration_.topics.end());
+    // Every topic of every subject is the same as "everything".
+    int total = kOperationCount - 1;
+    for (int index = 1; index <= kSubjectCount; ++index) {
+        total += TopicsInSubject(static_cast<Subject>(index));
+    }
+    if (static_cast<int>(configuration_.topics.size()) >= total) configuration_.topics.clear();
     SavePick();
     ApplyQuestionChange();
 }

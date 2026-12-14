@@ -45,7 +45,7 @@ public:
     void SaveWindowSize(int width, int height);
 
 private:
-    enum class Page { Practice, Library, Statistics, History, Settings };
+    enum class Page { Practice, Statistics, History, Settings };
 
     struct Layout {
         float left = 0.0f;
@@ -59,15 +59,6 @@ private:
         float slotWidth = 0.0f;       // answer box width, at the answer size
         float padX = 0.0f;            // answer box padding, at the answer size
         float padY = 0.0f;
-    };
-
-    // One topic of the library, with a sample of what it asks.
-    struct LibraryTopic {
-        int id = 0;
-        Subject subject = Subject::Arithmetic;
-        TextId titleId = T_Count; // not set for arithmetic: its name is the operation's
-        std::string example;
-        int minDifficulty = 1;
     };
 
     // A table whose columns are as wide as their content needs. The slack goes
@@ -185,9 +176,6 @@ private:
     // A quiet button: plain text on the page, a faint pill under the pointer.
     bool TextButton(const char* id, const char* label, const ImVec2& size, const ImVec4& color);
     void RenderPractice(const Layout& layout);
-    // The library: every topic of every subject as tiles to pick from.
-    void RenderLibrary(const Layout& layout);
-    void BuildLibrary();
     // What the pick says in a few words, cut to `maxWidth`.
     std::string PickSummary(float maxWidth) const;
     // The training settings as a card over the stage: opened from the label
@@ -290,12 +278,8 @@ private:
     int accent_ = 0;
     int settingsTab_ = 0;
     int statsSubject_ = 0;
-    // The library page: which subject is shown, and what is being looked for.
-    int librarySubject_ = 1;
-    char librarySearch_[64]{};
-    bool focusSearch_ = false;
-    // One sample question per topic, made when the library first shows it.
-    std::vector<LibraryTopic> library_;
+    // The training settings: which subject's topics are on show.
+    int browseSubject_ = 1;
 
     // Answer field. The question clock only runs while the practice page is
     // visible and the window has focus.
@@ -398,11 +382,9 @@ private:
     bool initialized_ = false;
 
     // Last rendered geometry, used by the UI tests.
-    ImVec2 quickCenter_[6]{};
-    int libraryShown_ = 0;
-    std::vector<std::pair<int, ImVec2>> tileCenters_;
-    ImVec2 selectAllCenter_{0.0f, 0.0f};
-    ImVec2 clearCenter_{0.0f, 0.0f};
+    ImVec2 cardSubjectCenter_[kSubjectCount + 1]{};
+    std::vector<std::pair<int, ImVec2>> cardTopicCenters_;
+    ImVec2 cardAllCenter_{0.0f, 0.0f};
     ImVec2 honorCenter_[kHonorCount]{};
     ImVec2 heroCenter_{0.0f, 0.0f};
     ImVec2 heroMin_{0.0f, 0.0f};
@@ -411,7 +393,7 @@ private:
     ImVec2 slotMax_{0.0f, 0.0f};
     float heroSize_ = 0.0f;
     float caretX_ = 0.0f;
-    ImVec2 navCenter_[5]{};
+    ImVec2 navCenter_[4]{};
     ImVec2 accountCenter_{0.0f, 0.0f};
     ImVec2 trainingToggleCenter_{0.0f, 0.0f};
     ImVec2 trainingCardMin_{0.0f, 0.0f};
@@ -484,10 +466,10 @@ public:
     bool TestBannerVisible() const { return banner_.Visible(now_); }
     bool TestBurstVisible() const { return burst_.Visible(now_); }
     float TestScale() const { return uiScale_; }
-    // The library page, the way the tests reach it.
-    void TestOpenLibrary(int subject) {
-        librarySubject_ = subject;
-        Navigate(Page::Library);
+    // The training settings, the way the tests reach them.
+    void TestOpenCard(int subject) {
+        browseSubject_ = subject;
+        OpenTrainingPanel();
     }
     void TestSetSubject(Subject subject, int topic) {
         if (subject == Subject::Mixed) {
@@ -541,20 +523,16 @@ public:
         }
     }
     bool TestTrainingPanelOpen() const { return trainingPanel_; }
-    // The quick row over the question, and the tiles of the library.
-    ImVec2 TestQuickCenter(int index) const { return quickCenter_[index]; }
-    int TestLibraryShown() const { return libraryShown_; }
-    ImVec2 TestLibraryTileCenter(int id) const {
-        for (const auto& entry : tileCenters_) {
+    // The chips of the training settings: a subject to browse, its topics, and
+    // the one that takes the whole subject.
+    ImVec2 TestCardSubjectCenter(int subject) const { return cardSubjectCenter_[subject]; }
+    ImVec2 TestCardTopicCenter(int id) const {
+        for (const auto& entry : cardTopicCenters_) {
             if (entry.first == id) return entry.second;
         }
         return ImVec2(0.0f, 0.0f);
     }
-    ImVec2 TestLibrarySelectAllCenter() const { return selectAllCenter_; }
-    ImVec2 TestLibraryClearCenter() const { return clearCenter_; }
-    void TestSetLibrarySearch(const char* text) {
-        std::snprintf(librarySearch_, sizeof(librarySearch_), "%s", text);
-    }
+    ImVec2 TestCardAllCenter() const { return cardAllCenter_; }
     ImVec2 TestTrainingCardMin() const { return trainingCardMin_; }
     ImVec2 TestTrainingCardMax() const { return trainingCardMax_; }
     void TestExportActive() { ExportActiveAccount(); }
