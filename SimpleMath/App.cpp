@@ -1552,7 +1552,7 @@ void App::RenderLibrary(const Layout& layout) {
     // The rail: which subject is shown, and how much of it is picked.
     const float bodyTop = fieldMax.y + 22.0f * s;
     const float railWidth = 150.0f * s;
-    const float railRow = 36.0f * s;
+    const float railRow = 32.0f * s;
     const std::string needle = Lowered(librarySearch_);
     for (int index = 0; index <= kSubjectCount; ++index) {
         const float top = bodyTop + index * railRow;

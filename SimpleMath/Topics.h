@@ -22,10 +22,11 @@ enum class Subject : int {
     Chemistry = 6,
     Biology = 7,
     Finance = 8,
-    Computing = 9
+    Computing = 9,
+    Statistics = 10
 };
 
-constexpr int kSubjectCount = 9; // concrete subjects, Arithmetic to Computing
+constexpr int kSubjectCount = 10; // concrete subjects, Arithmetic to Statistics
 
 struct TopicInfo {
     int id = 0;              // 1..kOperationCount for arithmetic, 100 + index otherwise
