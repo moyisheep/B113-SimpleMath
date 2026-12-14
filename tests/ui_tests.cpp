@@ -1152,6 +1152,19 @@ void RunLayoutShots(Harness& h) {
         h.Leave();
         h.Frames(2);
     };
+    // The foot of a page, which is below the fold on a first look.
+    auto bottom = [&]() {
+        const ImGuiViewport* view = ImGui::GetMainViewport();
+        h.MoveTo(ImVec2(view->WorkPos.x + view->WorkSize.x * 0.5f, view->WorkPos.y + view->WorkSize.y * 0.6f));
+        h.Frames(2);
+        for (int index = 0; index < 8; ++index) {
+            ImGui::GetIO().AddMouseWheelEvent(0.0f, -10.0f);
+            h.Frames(1);
+        }
+        h.Frames(3);
+        h.Leave();
+        h.Frames(2);
+    };
 
     // Default window, Chinese, then English.
     page(kPractice);
@@ -1188,11 +1201,17 @@ void RunLayoutShots(Harness& h) {
     language(smm::Language::Chinese);
     page(kStatistics);
     h.Shot("L13-statistics");
+    bottom();
+    h.Shot("L13b-statistics-skills");
     language(smm::Language::English);
     h.Shot("L14-statistics-en");
+    bottom();
+    h.Shot("L14b-statistics-skills-en");
     language(smm::Language::Chinese);
     page(kHistory);
     h.Shot("L15-history");
+    bottom();
+    h.Shot("L15b-history-sessions");
     language(smm::Language::English);
     h.Shot("L16-history-en");
     language(smm::Language::Chinese);

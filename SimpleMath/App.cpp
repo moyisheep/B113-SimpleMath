@@ -172,31 +172,6 @@ void WrappedText(const char* text, float rightX) {
     }
 }
 
-// Text at the right edge of the table cell it is in.
-void CellRight(const char* text, bool disabled = false) {
-    const float width = TextWidth(ImGui::GetFont(), ImGui::GetFontSize(), text);
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - width);
-    if (disabled) ImGui::TextDisabled("%s", text);
-    else ImGui::TextUnformatted(text);
-}
-
-// A header row in which the columns marked in `right` carry their label at
-// the right edge, above the figures they head. The labels are ordinary text,
-// placed like the cells under them.
-void HeaderRow(const char* const* labels, int count, const ImVec4& color, const bool* right = nullptr) {
-    ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
-    ImGui::PushStyleColor(ImGuiCol_Text, color);
-    for (int index = 0; index < count; ++index) {
-        ImGui::TableNextColumn();
-        if (right != nullptr && right[index]) {
-            const float width = TextWidth(ImGui::GetFont(), ImGui::GetFontSize(), labels[index]);
-            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - width);
-        }
-        ImGui::TextUnformatted(labels[index]);
-    }
-    ImGui::PopStyleColor();
-}
-
 // Chains of terms are asked for by the number of terms, so multi-step sums
 // have no topic of their own to choose.
 bool SelectableOperation(int operation) {
@@ -348,13 +323,13 @@ void App::LoadPick() {
     configuration_.topics.clear();
     configuration_.subjectMask = 0;
     configuration_.subject = Subject::Mixed;
-    const auto add = [this](Subject subject, const std::vector<int>& ids) {
+    const auto add = [this](const std::vector<int>& ids) {
         configuration_.topics.insert(configuration_.topics.end(), ids.begin(), ids.end());
     };
     if (database_.GetProfileSetting("pick.v", -1) >= 0) {
         for (int index = 1; index <= kSubjectCount; ++index) {
             const Subject subject = static_cast<Subject>(index);
-            add(subject, TopicsOfMask(subject, database_.GetProfileSetting("pick." + std::to_string(index), 0)));
+            add(TopicsOfMask(subject, database_.GetProfileSetting("pick." + std::to_string(index), 0)));
         }
         return;
     }
@@ -390,7 +365,7 @@ void App::LoadPick() {
         const bool singleHere = (hasSingle || FindTopic(single) != nullptr) && TopicSubject(single) == subject;
         if (stored < 0 && singleHere) ids = { single };
         // No topic picked meant the whole subject.
-        add(subject, ids.empty() ? TopicsOf(subject) : ids);
+        add(ids.empty() ? TopicsOf(subject) : ids);
     }
 }
 
@@ -843,6 +818,144 @@ void App::ShowEgg(const std::string& text, const ImVec4& color) {
     eggUntil_ = now_ + 15.0;
 }
 
+// The head of a page: its title, a line of small print, and a hairline under
+// them. Leaves the cursor on the content that follows.
+void App::PageHead(const Layout& layout, const char* title, const char* note) {
+    const ImVec2 origin = ImGui::GetWindowPos();
+    const float s = uiScale_;
+    ImGui::SetCursorScreenPos(ImVec2(origin.x + layout.left, origin.y + layout.top));
+    ImGui::PushFont(fonts_.heading);
+    ImGui::TextUnformatted(title);
+    ImGui::PopFont();
+    if (note != nullptr && note[0] != '\0') {
+        ImGui::SetCursorPosX(layout.left);
+        ImGui::TextDisabled("%s", note);
+    }
+    ImGui::Dummy(ImVec2(0.0f, 10.0f * s));
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    ImGui::GetWindowDrawList()->AddLine(at, ImVec2(at.x + layout.width, at.y), Rgba(palette_.hairline), 1.0f);
+    ImGui::Dummy(ImVec2(0.0f, 12.0f * s));
+}
+
+// A quiet button: plain text on the page, a faint pill under the pointer.
+bool App::TextButton(const char* id, const char* label, const ImVec2& size, const ImVec4& color) {
+    const ImVec4 nothing(0.0f, 0.0f, 0.0f, 0.0f);
+    ImGui::PushID(id);
+    ImGui::PushStyleColor(ImGuiCol_Button, nothing);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette_.surfaceHover);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette_.accentSoft);
+    ImGui::PushStyleColor(ImGuiCol_Text, color);
+    const bool clicked = ImGui::Button(label, size);
+    ImGui::PopStyleColor(4);
+    ImGui::PopID();
+    return clicked;
+}
+
+void App::Grid::Begin(App* owner, ImDrawList* list, float leftX, float totalWidth, int columns, float row) {
+    app = owner;
+    draw = list;
+    left = leftX;
+    width = totalWidth;
+    rowHeight = row;
+    count = columns;
+    pad = 12.0f * owner->uiScale_;
+    natural.assign(columns, 0.0f);
+    share.assign(columns, 0.0f);
+    right.assign(columns, 0);
+    x.assign(columns, 0.0f);
+    cell.assign(columns, 0.0f);
+}
+
+void App::Grid::Measure(int column, const char* text, ImFont* font, float size) {
+    const float inside = (column == 0 ? 0.0f : pad) + (column == count - 1 ? 0.0f : pad);
+    natural[column] = std::max(natural[column], TextWidth(font, size, text) + inside);
+}
+
+void App::Grid::LayOut() {
+    float total = 0.0f;
+    float fixed = 0.0f;
+    float flexible = 0.0f;
+    float shares = 0.0f;
+    for (int index = 0; index < count; ++index) {
+        total += natural[index];
+        shares += share[index];
+        if (share[index] > 0.0f) flexible += natural[index];
+        else fixed += natural[index];
+    }
+    // Too narrow for everything: the columns that can give way shrink first,
+    // down to two fifths of their width; only then does every column give a little.
+    float give = 1.0f;
+    float all = 1.0f;
+    if (total > width) {
+        const float floor = fixed + flexible * 0.4f;
+        if (floor <= width && flexible > 0.0f) {
+            give = (width - fixed) / flexible;
+        } else if (floor > 0.0f) {
+            give = 0.4f;
+            all = width / floor;
+        }
+    }
+    const float slack = std::max(0.0f, width - total);
+    float at = left;
+    for (int index = 0; index < count; ++index) {
+        const float scale = (share[index] > 0.0f ? give : 1.0f) * all;
+        cell[index] = natural[index] * scale + (shares > 0.0f ? slack * share[index] / shares : 0.0f);
+        x[index] = at;
+        at += cell[index];
+    }
+}
+
+void App::Grid::Header(const char* const* titles, ImFont* font, float size, const ImVec4& color) {
+    top = ImGui::GetCursorScreenPos().y;
+    ImGui::Dummy(ImVec2(width, rowHeight));
+    for (int index = 0; index < count; ++index) Cell(index, titles[index], font, size, color);
+    draw->AddLine(ImVec2(left, top + rowHeight), ImVec2(left + width, top + rowHeight),
+        Rgba(app->palette_.hairline), 1.0f);
+}
+
+bool App::Grid::Row() {
+    top = ImGui::GetCursorScreenPos().y;
+    ImGui::Dummy(ImVec2(width, rowHeight));
+    const bool hovered = ImGui::IsMouseHoveringRect(ImVec2(left, top),
+        ImVec2(left + width, top + rowHeight));
+    if (hovered) {
+        draw->AddRectFilled(ImVec2(left, top), ImVec2(left + width, top + rowHeight),
+            Rgba(WithAlpha(app->palette_.surfaceHover, 0.7f)));
+    }
+    return hovered;
+}
+
+void App::Grid::Cell(int column, const char* text, ImFont* font, float size, const ImVec4& color) {
+    const float padLeft = column == 0 ? 0.0f : pad;
+    const float padRight = column == count - 1 ? 0.0f : pad;
+    const float room = cell[column] - padLeft - padRight;
+    const float textTop = top + (rowHeight - size * 1.36f) * 0.5f;
+    std::string shown = text;
+    if (TextWidth(font, size, text) > room) {
+        shown = app->FitText(font, size, text, room);
+        // What was cut away is still there, under the pointer.
+        if (ImGui::IsMouseHoveringRect(ImVec2(x[column], top), ImVec2(x[column] + cell[column], top + rowHeight))) {
+            ImGui::SetTooltip("%s", text);
+        }
+    }
+    const float textWidth = TextWidth(font, size, shown.c_str());
+    const float at = right[column] ? x[column] + cell[column] - padRight - textWidth : x[column] + padLeft;
+    draw->AddText(font, size, ImVec2(at, textTop), Rgba(color), shown.c_str());
+}
+
+float App::Grid::Tail(int column, const char* text, ImFont* font, float size) const {
+    const float padLeft = column == 0 ? 0.0f : pad;
+    const float padRight = column == count - 1 ? 0.0f : pad;
+    const float room = cell[column] - padLeft - padRight;
+    const float textWidth = std::min(room, TextWidth(font, size, text));
+    return right[column] ? x[column] + padLeft : x[column] + padLeft + textWidth + pad;
+}
+
+void App::Grid::EndRow() {
+    draw->AddLine(ImVec2(left, top + rowHeight), ImVec2(left + width, top + rowHeight),
+        Rgba(app->palette_.hairline), 1.0f);
+}
+
 // Shortens `text` to fit `maxWidth`, ending with "..." when it had to be cut.
 std::string App::FitText(ImFont* font, float size, const std::string& text, float maxWidth) {
     if (maxWidth <= 0.0f || TextWidth(font, size, text.c_str()) <= maxWidth) return text;
@@ -1113,38 +1226,43 @@ void App::Panel::End() {
 void App::RenderSettings(const Layout& layout) {
     const ImVec2 origin = ImGui::GetWindowPos();
     const float s = uiScale_;
+    const float bodySize = fonts_.body->FontSize;
     const ImVec2 padding = ImGui::GetStyle().WindowPadding;
     ImGui::SetCursorScreenPos(ImVec2(origin.x + layout.left, origin.y + layout.top));
 
     ImGui::PushFont(fonts_.heading);
     ImGui::TextUnformatted(Text(T_SettingsTitle));
     ImGui::PopFont();
+    ImGui::Dummy(ImVec2(0.0f, 6.0f * s));
 
     // Tabs: who is using the computer, and how the window looks. What to
     // practise lives beside the question, on the practice page. Every line
     // starts at the page's left edge, wherever the line above it ended.
     ImDrawList* draw = ImGui::GetWindowDrawList();
     const char* const tabLabels[2] = { Text(T_SettingsAccount), Text(T_SettingsDisplay) };
+    const float tabHeight = 34.0f * s;
+    const float tabTop = ImGui::GetCursorPosY();
     ImGui::SetCursorPosX(layout.left);
     for (int index = 0; index < 2; ++index) {
         if (index > 0) ImGui::SameLine(0.0f, 4.0f * s);
         const bool active = settingsTab_ == index;
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette_.surfaceHover);
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette_.surfaceHover);
-        ImGui::PushStyleColor(ImGuiCol_Text, active ? palette_.accent : palette_.muted);
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12.0f * s, 7.0f * s));
-        if (ImGui::Button(tabLabels[index])) settingsTab_ = index;
+        const float width = TextWidth(fonts_.body, bodySize, tabLabels[index]) + 24.0f * s;
+        if (TextButton("tab", tabLabels[index], ImVec2(width, tabHeight),
+            active ? palette_.accent : palette_.muted)) {
+            settingsTab_ = index;
+        }
         const ImVec2 boxMin = ImGui::GetItemRectMin();
         const ImVec2 boxMax = ImGui::GetItemRectMax();
-        ImGui::PopStyleVar();
-        ImGui::PopStyleColor(4);
         if (active) {
             draw->AddRectFilled(ImVec2(boxMin.x + 12.0f * s, boxMax.y - 2.0f * s),
-                ImVec2(boxMax.x - 12.0f * s, boxMax.y), Rgba(palette_.accent), s);
+                ImVec2(boxMax.x - 12.0f * s, boxMax.y), Rgba(palette_.accent), 2.0f * s);
         }
     }
-    ImGui::Dummy(ImVec2(0.0f, 8.0f * s));
+    // A hairline under the tabs, across the page, as on every other page.
+    ImGui::SetCursorPos(ImVec2(layout.left, tabTop + tabHeight));
+    const ImVec2 under = ImGui::GetCursorScreenPos();
+    draw->AddLine(under, ImVec2(under.x + layout.width, under.y), Rgba(palette_.hairline), 1.0f);
+    ImGui::Dummy(ImVec2(0.0f, 12.0f * s));
 
     // The title and the tabs stay where they are; the sections under them
     // scroll. The child starts one padding to the left, so its content lines
@@ -1252,17 +1370,7 @@ void App::RenderLibrary(const Layout& layout) {
         const ImVec4& color, float size) {
         const float width = TextWidth(fonts_.body, size, label) + 24.0f * s;
         ImGui::SetCursorScreenPos(ImVec2(x, top));
-        ImGui::PushStyleColor(ImGuiCol_Button, nothing);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette_.surfaceHover);
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette_.accentSoft);
-        ImGui::PushStyleColor(ImGuiCol_Text, color);
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12.0f * s, (height - size) * 0.5f));
-        ImGui::PushID(id);
-        const bool clicked = ImGui::Button(label, ImVec2(width, height));
-        ImGui::PopID();
-        ImGui::PopStyleVar();
-        ImGui::PopStyleColor(4);
-        return clicked;
+        return TextButton(id, label, ImVec2(width, height), color);
     };
 
     // Title, the way back to the question, and a line of small print.
@@ -1597,16 +1705,7 @@ void App::RenderTrainingPanel() {
                 const std::string summary = PickSummary(inner - labelColumn - changeWidth - 14.0f * s);
                 ImGui::TextUnformatted(summary.c_str());
                 ImGui::SetCursorPos(ImVec2(padX + inner - changeWidth, y));
-                const ImVec4 nothing(0.0f, 0.0f, 0.0f, 0.0f);
-                ImGui::PushStyleColor(ImGuiCol_Button, nothing);
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette_.surfaceHover);
-                ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette_.accentSoft);
-                ImGui::PushStyleColor(ImGuiCol_Text, palette_.accent);
-                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12.0f * s, (height - bodySize) * 0.5f));
-                const bool changeClicked = ImGui::Button(Text(T_ChangeLibrary), ImVec2(changeWidth, height));
-                ImGui::PopStyleVar();
-                ImGui::PopStyleColor(4);
-                if (changeClicked) {
+                if (TextButton("library", Text(T_ChangeLibrary), ImVec2(changeWidth, height), palette_.accent)) {
                     CloseTrainingPanel();
                     Navigate(Page::Library);
                 }
@@ -1799,16 +1898,9 @@ void App::RenderSettingsAccount(Panel& panel) {
     // The buttons of the name rows line up in one column, to the right of the
     // fields they go with, and level with them.
     const float actionLeft = panel.left + panel.padX + 240.0f * s + 10.0f * s;
-    const ImVec4 nothing(0.0f, 0.0f, 0.0f, 0.0f);
     const auto action = [&](const char* label, float x, float top, bool accent) {
         ImGui::SetCursorPos(ImVec2(x, top));
-        ImGui::PushStyleColor(ImGuiCol_Button, nothing);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette_.surfaceHover);
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette_.accentSoft);
-        ImGui::PushStyleColor(ImGuiCol_Text, accent ? palette_.accent : palette_.inkSoft);
-        const bool clicked = ImGui::Button(label);
-        ImGui::PopStyleColor(4);
-        return clicked;
+        return TextButton(label, label, ImVec2(0.0f, 0.0f), accent ? palette_.accent : palette_.inkSoft);
     };
     if (renaming_) {
         if (focusName_) {
@@ -3006,15 +3098,7 @@ void App::RenderStatistics(const Layout& layout) {
     const ImVec2 origin = ImGui::GetWindowPos();
     const float s = uiScale_;
     const ImVec2 padding = ImGui::GetStyle().WindowPadding;
-    ImGui::SetCursorScreenPos(ImVec2(origin.x + layout.left, origin.y + layout.top));
-
-    ImGui::PushFont(fonts_.heading);
-    ImGui::TextUnformatted(Text(T_StatsTitle));
-    ImGui::PopFont();
-    // Every line starts at the page's left edge, wherever the line above it ended.
-    ImGui::SetCursorPosX(layout.left);
-    ImGui::TextDisabled("%s", Text(T_StatsNote));
-    ImGui::Dummy(ImVec2(0.0f, 6.0f * s));
+    PageHead(layout, Text(T_StatsTitle), Text(T_StatsNote));
 
     // The title stays where it is; everything under it scrolls. The child
     // starts one padding to the left, so its content lines up with the title.
@@ -3030,10 +3114,10 @@ void App::RenderStatistics(const Layout& layout) {
 
     // No card anywhere on this page: sections are told apart by a hairline.
     const auto rule = [&]() {
-        ImGui::Dummy(ImVec2(0.0f, 20.0f * s));
+        ImGui::Dummy(ImVec2(0.0f, 16.0f * s));
         const ImVec2 at = ImGui::GetCursorScreenPos();
         draw->AddLine(at, ImVec2(at.x + width, at.y), Rgba(palette_.hairline), 1.0f);
-        ImGui::Dummy(ImVec2(0.0f, 20.0f * s));
+        ImGui::Dummy(ImVec2(0.0f, 16.0f * s));
     };
 
     // Growth: where the level stands, how far the next one is, and the titles
@@ -3202,7 +3286,7 @@ void App::RenderStatistics(const Layout& layout) {
     {
         const float captionSize = fonts_.caption->FontSize;
         const float labelHeight = captionSize * 1.36f;
-        const float barMax = 72.0f * s;
+        const float barMax = 58.0f * s;
         const float topY = plot.y + labelHeight;
         const float floorY = topY + barMax + 6.0f * s;
         int peak = 1;
@@ -3236,7 +3320,7 @@ void App::RenderStatistics(const Layout& layout) {
         }
     }
     ImGui::SetCursorScreenPos(ImVec2(plot.x, plot.y + (fonts_.caption->FontSize * 1.36f) * 2.0f
-        + 72.0f * s + 6.0f * s + 6.0f * s + (fonts_.caption->FontSize * 1.36f)));
+        + 58.0f * s + 6.0f * s + 6.0f * s + (fonts_.caption->FontSize * 1.36f)));
     rule();
 
     // Speed by subject, topic and difficulty. Years of practice fill this
@@ -3248,7 +3332,8 @@ void App::RenderStatistics(const Layout& layout) {
         ImGui::TextDisabled("%s", Text(T_SkillEmpty));
     } else {
         ChipFlow flow;
-        flow.Begin(palette_, ImGui::GetCursorPosX(), ImGui::GetCursorPosX() + width,
+        const float tableLeft = ImGui::GetCursorPosX();
+        flow.Begin(palette_, tableLeft, tableLeft + width,
             ImGui::GetCursorPosY() + 4.0f * s, 30.0f * s, 8.0f * s);
         if (flow.Chip("subject", Text(T_AllTopics), statsSubject_ == 0)) statsSubject_ = 0;
         for (int index = 1; index <= kSubjectCount; ++index) {
@@ -3256,7 +3341,8 @@ void App::RenderStatistics(const Layout& layout) {
                 statsSubject_ = index;
             }
         }
-        ImGui::SetCursorPosY(flow.Bottom() + 8.0f * s);
+        // The table starts at the left edge again, under the chips.
+        ImGui::SetCursorPos(ImVec2(tableLeft, flow.Bottom() + 8.0f * s));
 
         std::vector<const TopicStat*> rows;
         for (const TopicStat& stat : statistics_.topics) {
@@ -3272,75 +3358,108 @@ void App::RenderStatistics(const Layout& layout) {
         for (const TopicStat* stat : rows) {
             if (stat->recentSamples > 0) slowest = std::max(slowest, stat->recentMedianSeconds);
         }
-        if (!rows.empty() && ImGui::BeginTable("Skills", 7,
-            ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_BordersOuterH)) {
-            const char* const headings[] = { Text(T_Topic), Text(T_Level), Text(T_StatCount),
+        if (!rows.empty()) {
+            const char* const headings[7] = { Text(T_Topic), Text(T_Level), Text(T_StatCount),
                 Text(T_FirstTryRate), Text(T_HistoryMedian), Text(T_RecentMedian), Text(T_Trend) };
-            const bool right[] = { false, true, true, true, true, false, false };
-            ImGui::TableSetupColumn(headings[0], ImGuiTableColumnFlags_None, 2.2f);
-            ImGui::TableSetupColumn(headings[1], ImGuiTableColumnFlags_None, 0.8f);
-            ImGui::TableSetupColumn(headings[2], ImGuiTableColumnFlags_None, 0.9f);
-            ImGui::TableSetupColumn(headings[3], ImGuiTableColumnFlags_None, 1.2f);
-            ImGui::TableSetupColumn(headings[4], ImGuiTableColumnFlags_None, 1.3f);
-            ImGui::TableSetupColumn(headings[5], ImGuiTableColumnFlags_None, 1.8f);
-            ImGui::TableSetupColumn(headings[6], ImGuiTableColumnFlags_None, 1.2f);
-            HeaderRow(headings, 7, palette_.muted, right);
+            const bool right[7] = { false, true, true, true, true, false, false };
+            // Every cell is written out once, then measured and drawn.
+            struct Row {
+                std::string cells[7];
+                ImVec4 colors[7];
+                bool recent = false;
+                double fraction = 0.0;
+            };
+            std::vector<Row> table;
+            table.reserve(rows.size());
+            char text[48];
             for (const TopicStat* row : rows) {
                 const TopicStat& stat = *row;
-                char text[48];
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn(); ImGui::TextUnformatted(TopicLabel(stat.subject, stat.topic).c_str());
-                ImGui::TableNextColumn();
+                Row line;
+                for (ImVec4& color : line.colors) color = palette_.ink;
+                line.cells[0] = TopicLabel(stat.subject, stat.topic);
                 std::snprintf(text, sizeof(text), "%d", stat.difficulty);
-                CellRight(text);
-                ImGui::TableNextColumn();
+                line.cells[1] = text;
                 std::snprintf(text, sizeof(text), "%d", stat.answered);
-                CellRight(text);
-                ImGui::TableNextColumn();
+                line.cells[2] = text;
                 if (stat.firstTry > 0) {
                     std::snprintf(text, sizeof(text), "%.0f%%", 100.0 * stat.firstTryCorrect / stat.firstTry);
-                    CellRight(text);
+                    line.cells[3] = text;
                 } else {
-                    CellRight(Text(T_Dash), true);
+                    line.cells[3] = Text(T_Dash);
+                    line.colors[3] = palette_.muted;
                 }
-                ImGui::TableNextColumn();
                 if (stat.samples > 0) {
                     std::snprintf(text, sizeof(text), Text(T_Seconds), stat.medianSeconds);
-                    CellRight(text);
+                    line.cells[4] = text;
                 } else {
-                    CellRight(Text(T_Dash), true);
+                    line.cells[4] = Text(T_Dash);
+                    line.colors[4] = palette_.muted;
                 }
-                ImGui::TableNextColumn();
-                if (stat.recentSamples > 0) {
-                    ImGui::Text(Text(T_Seconds), stat.recentMedianSeconds);
-                    // A bar makes the slowest specialisations obvious at a glance.
-                    const float barWidth = std::min(ImGui::GetContentRegionAvail().x, 96.0f * s);
-                    const ImVec2 bar = ImGui::GetCursorScreenPos();
-                    const float barHeight = 3.0f * s;
-                    const float filled = barWidth * static_cast<float>(
-                        std::min(1.0, stat.recentMedianSeconds / slowest));
-                    draw->AddRectFilled(bar, ImVec2(bar.x + barWidth, bar.y + barHeight),
-                        Rgba(palette_.hairline), barHeight * 0.5f);
-                    draw->AddRectFilled(bar, ImVec2(bar.x + filled, bar.y + barHeight),
-                        Rgba(palette_.accent, 0.75f), barHeight * 0.5f);
-                    ImGui::Dummy(ImVec2(barWidth, barHeight));
+                line.recent = stat.recentSamples > 0;
+                if (line.recent) {
+                    std::snprintf(text, sizeof(text), Text(T_Seconds), stat.recentMedianSeconds);
+                    line.cells[5] = text;
+                    line.fraction = std::min(1.0, stat.recentMedianSeconds / slowest);
                 } else {
-                    ImGui::TextDisabled("%s", Text(T_Dash));
+                    line.cells[5] = Text(T_Dash);
+                    line.colors[5] = palette_.muted;
                 }
-                ImGui::TableNextColumn();
                 if (stat.samples >= 10 && stat.recentSamples >= 5) {
                     if (stat.speedChange <= -0.03) {
-                        ImGui::TextColored(palette_.correct, Text(T_TrendFaster), -stat.speedChange * 100.0);
+                        std::snprintf(text, sizeof(text), Text(T_TrendFaster), -stat.speedChange * 100.0);
+                        line.cells[6] = text;
+                        line.colors[6] = palette_.correct;
                     } else if (stat.speedChange >= 0.03) {
-                        ImGui::TextColored(palette_.wrong, Text(T_TrendSlower), stat.speedChange * 100.0);
+                        std::snprintf(text, sizeof(text), Text(T_TrendSlower), stat.speedChange * 100.0);
+                        line.cells[6] = text;
+                        line.colors[6] = palette_.wrong;
                     } else {
-                        ImGui::TextDisabled("%s", Text(T_Steady));
+                        line.cells[6] = Text(T_Steady);
+                        line.colors[6] = palette_.muted;
                     }
                 } else {
-                    ImGui::TextDisabled("%s", Text(T_Collecting));
+                    line.cells[6] = Text(T_Collecting);
+                    line.colors[6] = palette_.muted;
+                }
+                table.push_back(std::move(line));
+            }
+            const float bodySize = fonts_.body->FontSize;
+            const float rowHeight = 36.0f * s;
+            const float barWidth = 96.0f * s;
+            Grid grid;
+            grid.Begin(this, draw, ImGui::GetCursorScreenPos().x, width, 7, rowHeight);
+            // The topic takes whatever room is left over.
+            grid.share[0] = 1.0f;
+            for (int index = 0; index < 7; ++index) {
+                grid.right[index] = right[index];
+                grid.Measure(index, headings[index], fonts_.body, bodySize);
+            }
+            for (const Row& line : table) {
+                for (int index = 0; index < 7; ++index) {
+                    grid.Measure(index, line.cells[index].c_str(), fonts_.body, bodySize);
                 }
             }
-            ImGui::EndTable();
+            // Room for the bar beside the recent median.
+            grid.natural[5] += barWidth + grid.pad;
+            grid.LayOut();
+            grid.Header(headings, fonts_.body, bodySize, palette_.muted);
+            for (const Row& line : table) {
+                grid.Row();
+                for (int index = 0; index < 7; ++index) {
+                    grid.Cell(index, line.cells[index].c_str(), fonts_.body, bodySize, line.colors[index]);
+                }
+                if (line.recent) {
+                    // A bar makes the slowest specialisations obvious at a glance.
+                    const float barX = grid.Tail(5, line.cells[5].c_str(), fonts_.body, bodySize);
+                    const float barY = grid.top + (rowHeight - 3.0f * s) * 0.5f;
+                    draw->AddRectFilled(ImVec2(barX, barY), ImVec2(barX + barWidth, barY + 3.0f * s),
+                        Rgba(palette_.hairline), 1.5f * s);
+                    draw->AddRectFilled(ImVec2(barX, barY),
+                        ImVec2(barX + barWidth * static_cast<float>(line.fraction), barY + 3.0f * s),
+                        Rgba(palette_.accent, 0.75f), 1.5f * s);
+                }
+                grid.EndRow();
+            }
         }
     }
     rule();
@@ -3354,16 +3473,10 @@ void App::RenderStatistics(const Layout& layout) {
 void App::RenderHistory(const Layout& layout) {
     const ImVec2 origin = ImGui::GetWindowPos();
     const float s = uiScale_;
+    const float bodySize = fonts_.body->FontSize;
     const ImVec2 padding = ImGui::GetStyle().WindowPadding;
-    ImGui::SetCursorScreenPos(ImVec2(origin.x + layout.left, origin.y + layout.top));
     ImDrawList* draw = ImGui::GetWindowDrawList();
-
-    ImGui::PushFont(fonts_.heading);
-    ImGui::TextUnformatted(Text(T_HistoryTitle));
-    ImGui::PopFont();
-    // Every line starts at the page's left edge, wherever the line above it ended.
-    ImGui::SetCursorPosX(layout.left);
-    ImGui::TextDisabled("%s", Text(T_HistoryNote));
+    PageHead(layout, Text(T_HistoryTitle), Text(T_HistoryNote));
 
     // Filters: subject, a topic of that subject, result and time range. Each
     // one says what it filters when nothing is filtered. A filter is a line to
@@ -3465,93 +3578,109 @@ void App::RenderHistory(const Layout& layout) {
     ImGui::BeginChild("MainContent",
         ImVec2(layout.width + padding.x * 2.0f, ImGui::GetContentRegionAvail().y + padding.y),
         ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImDrawList* content = ImGui::GetWindowDrawList();
     const float width = ImGui::GetContentRegionAvail().x;
+    const float rowHeight = 36.0f * s;
+    char text[64];
 
     if (visible == 0) {
         ImGui::TextDisabled("%s", Text(T_HistoryEmpty));
     }
-    if (visible > 0 && ImGui::BeginTable("Attempts", 8,
-        ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_BordersOuterH)) {
-        const char* const headings[] = { Text(T_Time), Text(T_Question), Text(T_Topic), Text(T_YourAnswer),
+    // Every row is written out once, then measured and drawn: the columns are
+    // as wide as what they hold, so nothing is cut that does not have to be.
+    struct Row {
+        std::string cells[8];
+        ImVec4 colors[8];
+    };
+    std::vector<Row> rows;
+    rows.reserve(std::min(visible, 200));
+    for (const AttemptRecord& record : history_) {
+        if (!matches(record)) continue;
+        Row row;
+        row.cells[0] = record.displayTime;
+        row.cells[1] = record.displayExpression;
+        row.cells[2] = TopicLabel(record.question.subject, record.question.topic);
+        row.cells[3] = record.skipped ? Text(T_Dash) : NumberText(record.givenAnswer);
+        row.cells[4] = record.skipped ? Text(T_FilterSkipped) : (record.correct ? Text(T_Correct) : Text(T_Wrong));
+        row.cells[5] = record.firstTry ? Text(T_Yes) : Text(T_No);
+        std::snprintf(text, sizeof(text), Text(T_Seconds), record.elapsedSeconds);
+        row.cells[6] = text;
+        std::snprintf(text, sizeof(text), "%+d", record.xpEarned);
+        row.cells[7] = text;
+        for (ImVec4& color : row.colors) color = palette_.ink;
+        row.colors[3] = record.skipped ? palette_.muted : palette_.ink;
+        row.colors[4] = record.skipped ? palette_.muted : (record.correct ? palette_.correct : palette_.wrong);
+        row.colors[7] = record.xpEarned == 0 ? palette_.muted : palette_.ink;
+        rows.push_back(std::move(row));
+        if (rows.size() >= 200) break;
+    }
+    if (!rows.empty()) {
+        const char* const headings[8] = { Text(T_Time), Text(T_Question), Text(T_Topic), Text(T_YourAnswer),
             Text(T_Result), Text(T_FirstTry), Text(T_Elapsed), Text(T_Xp) };
-        const bool right[] = { false, false, false, true, false, false, true, true };
-        ImGui::TableSetupColumn(headings[0], ImGuiTableColumnFlags_None, 1.3f);
-        ImGui::TableSetupColumn(headings[1], ImGuiTableColumnFlags_None, 2.6f);
-        ImGui::TableSetupColumn(headings[2], ImGuiTableColumnFlags_None, 2.0f);
-        ImGui::TableSetupColumn(headings[3], ImGuiTableColumnFlags_None, 1.2f);
-        ImGui::TableSetupColumn(headings[4], ImGuiTableColumnFlags_None, 0.9f);
-        ImGui::TableSetupColumn(headings[5], ImGuiTableColumnFlags_None, 0.8f);
-        ImGui::TableSetupColumn(headings[6], ImGuiTableColumnFlags_None, 1.0f);
-        ImGui::TableSetupColumn(headings[7], ImGuiTableColumnFlags_None, 0.8f);
-        HeaderRow(headings, 8, palette_.muted, right);
-        char text[64];
-        int displayed = 0;
-        for (const AttemptRecord& record : history_) {
-            if (!matches(record)) continue;
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn(); ImGui::TextUnformatted(record.displayTime.c_str());
-            ImGui::TableNextColumn(); ImGui::TextUnformatted(record.displayExpression.c_str());
-            ImGui::TableNextColumn();
-            ImGui::TextUnformatted(TopicLabel(record.question.subject, record.question.topic).c_str());
-            ImGui::TableNextColumn();
-            if (record.skipped) {
-                CellRight(Text(T_Dash), true);
-            } else {
-                CellRight(NumberText(record.givenAnswer).c_str());
-            }
-            ImGui::TableNextColumn();
-            if (record.skipped) {
-                ImGui::TextColored(palette_.muted, "%s", Text(T_FilterSkipped));
-            } else {
-                ImGui::TextColored(record.correct ? palette_.correct : palette_.wrong, "%s",
-                    record.correct ? Text(T_Correct) : Text(T_Wrong));
-            }
-            ImGui::TableNextColumn(); ImGui::Text("%s", record.firstTry ? Text(T_Yes) : Text(T_No));
-            ImGui::TableNextColumn();
-            std::snprintf(text, sizeof(text), Text(T_Seconds), record.elapsedSeconds);
-            CellRight(text);
-            ImGui::TableNextColumn();
-            std::snprintf(text, sizeof(text), "%+d", record.xpEarned);
-            CellRight(text);
-            if (++displayed >= 200) break;
+        const bool right[8] = { false, false, false, true, false, false, true, true };
+        Grid grid;
+        grid.Begin(this, content, ImGui::GetCursorScreenPos().x, width, 8, rowHeight);
+        // The question and the topic take whatever room is left over.
+        grid.share[1] = 0.6f;
+        grid.share[2] = 0.4f;
+        for (int index = 0; index < 8; ++index) {
+            grid.right[index] = right[index];
+            grid.Measure(index, headings[index], fonts_.body, bodySize);
         }
-        ImGui::EndTable();
+        for (const Row& row : rows) {
+            for (int index = 0; index < 8; ++index) grid.Measure(index, row.cells[index].c_str(), fonts_.body, bodySize);
+        }
+        grid.LayOut();
+        grid.Header(headings, fonts_.body, bodySize, palette_.muted);
+        for (const Row& row : rows) {
+            grid.Row();
+            for (int index = 0; index < 8; ++index) {
+                grid.Cell(index, row.cells[index].c_str(), fonts_.body, bodySize, row.colors[index]);
+            }
+            grid.EndRow();
+        }
     }
 
     // What was done in one sitting, most recent first.
-    ImGui::Dummy(ImVec2(0.0f, 22.0f * s));
+    ImGui::Dummy(ImVec2(0.0f, 26.0f * s));
     ImGui::TextUnformatted(Text(T_SessionsTitle));
     if (statistics_.recentSessions.empty()) {
         ImGui::TextDisabled("%s", Text(T_SessionsEmpty));
     }
-    // An empty table would show a header over nothing: the note says it all.
-    if (!statistics_.recentSessions.empty()
-        && ImGui::BeginTable("Sessions", 5, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_BordersOuterH)) {
-        const char* const headings[] = { Text(T_StartTime), Text(T_SubmittedCorrect), Text(T_Duration),
+    if (!statistics_.recentSessions.empty()) {
+        const char* const headings[5] = { Text(T_StartTime), Text(T_SubmittedCorrect), Text(T_Duration),
             Text(T_Xp), Text(T_Mode) };
-        const bool right[] = { false, true, true, true, false };
-        ImGui::TableSetupColumn(headings[0], ImGuiTableColumnFlags_None, 1.5f);
-        ImGui::TableSetupColumn(headings[1], ImGuiTableColumnFlags_None, 1.2f);
-        ImGui::TableSetupColumn(headings[2], ImGuiTableColumnFlags_None, 1.0f);
-        ImGui::TableSetupColumn(headings[3], ImGuiTableColumnFlags_None, 0.8f);
-        ImGui::TableSetupColumn(headings[4], ImGuiTableColumnFlags_None, 1.5f);
-        HeaderRow(headings, 5, palette_.muted, right);
-        char text[64];
-        for (const SessionRecord& session : statistics_.recentSessions) {
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn(); ImGui::TextUnformatted(ShortTime(session.startedAt).c_str());
-            ImGui::TableNextColumn();
-            std::snprintf(text, sizeof(text), "%d / %d", session.answered, session.correct);
-            CellRight(text);
-            ImGui::TableNextColumn();
-            std::snprintf(text, sizeof(text), Text(T_SecondsWhole), session.durationSeconds);
-            CellRight(text);
-            ImGui::TableNextColumn();
-            std::snprintf(text, sizeof(text), "%+d", session.xpEarned);
-            CellRight(text);
-            ImGui::TableNextColumn(); ImGui::TextUnformatted(ModeName(session.mode));
+        const bool right[5] = { false, true, true, true, false };
+        Grid grid;
+        grid.Begin(this, content, ImGui::GetCursorScreenPos().x, width, 5, rowHeight);
+        grid.share[4] = 1.0f;
+        for (int index = 0; index < 5; ++index) {
+            grid.right[index] = right[index];
+            grid.Measure(index, headings[index], fonts_.body, bodySize);
         }
-        ImGui::EndTable();
+        for (const SessionRecord& session : statistics_.recentSessions) {
+            std::snprintf(text, sizeof(text), "%d / %d", session.answered, session.correct);
+            grid.Measure(1, text, fonts_.body, bodySize);
+            std::snprintf(text, sizeof(text), Text(T_SecondsWhole), session.durationSeconds);
+            grid.Measure(2, text, fonts_.body, bodySize);
+            std::snprintf(text, sizeof(text), "%+d", session.xpEarned);
+            grid.Measure(3, text, fonts_.body, bodySize);
+            grid.Measure(4, ModeName(session.mode), fonts_.body, bodySize);
+        }
+        grid.LayOut();
+        grid.Header(headings, fonts_.body, bodySize, palette_.muted);
+        for (const SessionRecord& session : statistics_.recentSessions) {
+            grid.Row();
+            grid.Cell(0, ShortTime(session.startedAt).c_str(), fonts_.body, bodySize, palette_.ink);
+            std::snprintf(text, sizeof(text), "%d / %d", session.answered, session.correct);
+            grid.Cell(1, text, fonts_.body, bodySize, palette_.ink);
+            std::snprintf(text, sizeof(text), Text(T_SecondsWhole), session.durationSeconds);
+            grid.Cell(2, text, fonts_.body, bodySize, palette_.ink);
+            std::snprintf(text, sizeof(text), "%+d", session.xpEarned);
+            grid.Cell(3, text, fonts_.body, bodySize, palette_.ink);
+            grid.Cell(4, ModeName(session.mode), fonts_.body, bodySize, palette_.ink);
+            grid.EndRow();
+        }
     }
     ImGui::EndChild();
 }

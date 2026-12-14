@@ -69,6 +69,38 @@ private:
         int minDifficulty = 1;
     };
 
+    // A table whose columns are as wide as their content needs. The slack goes
+    // to the columns that are told to take it; text that still does not fit is
+    // cut with an ellipsis and shown in full under the pointer.
+    struct Grid {
+        App* app = nullptr;
+        ImDrawList* draw = nullptr;
+        float left = 0.0f;   // screen x of the table's left edge
+        float width = 0.0f;  // width of the whole table
+        float rowHeight = 0.0f;
+        int count = 0;
+        float pad = 0.0f;
+        std::vector<float> natural; // widest cell of each column, padding included
+        std::vector<float> share;   // share of the slack; 0 keeps the column at its width
+        std::vector<char> right;    // 1 when a column is right-aligned
+        std::vector<float> x;       // left edge of each column, screen x
+        std::vector<float> cell;    // width of each column
+        float top = 0.0f;           // screen y of the row being drawn
+
+        void Begin(App* owner, ImDrawList* list, float leftX, float totalWidth, int columns, float row);
+        // The width a cell needs. Call it for the titles and for every cell
+        // of the rows to be shown, then LayOut.
+        void Measure(int column, const char* text, ImFont* font, float size);
+        void LayOut();
+        void Header(const char* const* titles, ImFont* font, float size, const ImVec4& color);
+        // Starts a row at the cursor. Returns true when the pointer is on it.
+        bool Row();
+        void Cell(int column, const char* text, ImFont* font, float size, const ImVec4& color);
+        // Where the free space of a cell begins, for a bar or a mark after its text.
+        float Tail(int column, const char* text, ImFont* font, float size) const;
+        void EndRow();
+    };
+
     // A row of chips that flows from left to right and wraps, so every row
     // fits whatever language it is written in. Positions are relative to the
     // window the chips are drawn in.
@@ -142,6 +174,11 @@ private:
     // A hidden remark under the feedback line, at most one every few seconds.
     void ShowEgg(const std::string& text, const ImVec4& color);
     void RenderHeader(const Layout& layout);
+    // The head of a page: its title, a line of small print, and a hairline
+    // under them. Leaves the cursor on the content that follows.
+    void PageHead(const Layout& layout, const char* title, const char* note);
+    // A quiet button: plain text on the page, a faint pill under the pointer.
+    bool TextButton(const char* id, const char* label, const ImVec2& size, const ImVec4& color);
     void RenderPractice(const Layout& layout);
     // The library: every topic of every subject as tiles to pick from.
     void RenderLibrary(const Layout& layout);
