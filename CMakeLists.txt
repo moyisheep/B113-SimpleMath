@@ -15,6 +15,8 @@ add_library(simplemath_core STATIC
     SimpleMath/Training.h
     SimpleMath/Topics.cpp
     SimpleMath/Topics.h
+    SimpleMath/Honors.cpp
+    SimpleMath/Honors.h
     SimpleMath/Database.cpp
     SimpleMath/Database.h
     SimpleMath/Strings.cpp

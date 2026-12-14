@@ -405,6 +405,105 @@ int App::PickedInSubject(Subject subject) const {
     return count;
 }
 
+// What the account has done that the honors look at. The record already in
+// the database stands for an account that was here before they were counted.
+void App::LoadHonors() {
+    honors_ = HonorProgress();
+    honorsDirty_ = false;
+    lifetimeAnswered_ = statistics_.totalAnswered;
+    honors_.totalAnswered = lifetimeAnswered_;
+    honors_.bestStreak = profile_.bestStreak;
+    honors_.todayAnswered = statistics_.todayAnswered;
+    honors_.dayStreak = statistics_.longestStreak;
+    for (const TopicStat& topic : statistics_.topics) {
+        honors_.subjectsSeen |= 1 << static_cast<int>(topic.subject);
+    }
+    const int stored = database_.GetProfileSetting("honors.earned", -1);
+    if (stored >= 0) {
+        honorsEarned_ = stored;
+        honors_.fastAnswers = database_.GetProfileSetting("honors.fast", 0);
+        honors_.comebacks = database_.GetProfileSetting("honors.comeback", 0);
+        honors_.piAnswers = database_.GetProfileSetting("honors.pi", 0);
+        honors_.answer42 = database_.GetProfileSetting("honors.42", 0);
+        honors_.palindromes = database_.GetProfileSetting("honors.palindrome", 0);
+        honors_.nightAnswers = database_.GetProfileSetting("honors.night", 0);
+        honors_.dawnAnswers = database_.GetProfileSetting("honors.dawn", 0);
+        honors_.topLevelAnswers = database_.GetProfileSetting("honors.top", 0);
+    } else {
+        honorsEarned_ = 0;
+        for (int index = 0; index < kHonorCount; ++index) {
+            if (HonorEarned(index, honors_)) honorsEarned_ |= 1 << index;
+        }
+        honorsDirty_ = honorsEarned_ != 0;
+    }
+    worn_ = database_.GetProfileSetting("honors.worn", -1);
+    if (worn_ < 0 || worn_ >= kHonorCount || (honorsEarned_ & (1 << worn_)) == 0) worn_ = -1;
+}
+
+void App::SaveHonors() {
+    database_.SetProfileSetting("honors.earned", honorsEarned_);
+    database_.SetProfileSetting("honors.fast", honors_.fastAnswers);
+    database_.SetProfileSetting("honors.comeback", honors_.comebacks);
+    database_.SetProfileSetting("honors.pi", honors_.piAnswers);
+    database_.SetProfileSetting("honors.42", honors_.answer42);
+    database_.SetProfileSetting("honors.palindrome", honors_.palindromes);
+    database_.SetProfileSetting("honors.night", honors_.nightAnswers);
+    database_.SetProfileSetting("honors.dawn", honors_.dawnAnswers);
+    database_.SetProfileSetting("honors.top", honors_.topLevelAnswers);
+    database_.SetProfileSetting("honors.worn", worn_);
+    honorsDirty_ = false;
+}
+
+// Counts what the answer just given adds. Returns the first honor it earned,
+// or -1.
+int App::UpdateHonors(Subject subject, bool firstTry, double elapsed, int difficulty, bool eggPi, bool egg42,
+    bool eggPalindrome) {
+    if (firstTry && difficulty >= 3 && elapsed < 1.2) ++honors_.fastAnswers;
+    if (!firstTry) ++honors_.comebacks;
+    if (firstTry && difficulty >= kMaxDifficulty) ++honors_.topLevelAnswers;
+    if (eggPi) ++honors_.piAnswers;
+    if (egg42) ++honors_.answer42;
+    if (eggPalindrome) ++honors_.palindromes;
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+#if defined(_MSC_VER)
+    localtime_s(&local, &now);
+#else
+    local = *std::localtime(&now);
+#endif
+    const int hour = local.tm_hour;
+    if (hour < 5) {
+        ++honors_.nightAnswers;
+    } else if (hour < 7) {
+        ++honors_.dawnAnswers;
+    }
+    honors_.subjectsSeen |= 1 << static_cast<int>(subject);
+    honors_.bestStreak = std::max(profile_.bestStreak, session_.streak());
+    ++lifetimeAnswered_;
+    honors_.totalAnswered = lifetimeAnswered_;
+    honors_.todayAnswered = todayBase_ + session_.answered();
+    honors_.dayStreak = std::max(honors_.dayStreak, statistics_.longestStreak);
+    honorsDirty_ = true;
+    int earned = -1;
+    for (int index = 0; index < kHonorCount; ++index) {
+        if ((honorsEarned_ & (1 << index)) != 0 || !HonorEarned(index, honors_)) continue;
+        honorsEarned_ |= 1 << index;
+        if (earned < 0) earned = index;
+    }
+    // A new title is never lost, whatever happens to the window.
+    if (earned >= 0) SaveHonors();
+    return earned;
+}
+
+// The title shown beside the level: the honor the account wears, or the one
+// its level has earned.
+std::string App::WornTitle() const {
+    if (worn_ >= 0 && worn_ < kHonorCount && (honorsEarned_ & (1 << worn_)) != 0) {
+        return Text(Honor(worn_).title);
+    }
+    return EvolutionName(level_.level);
+}
+
 void App::SaveDifficulty() {
     database_.SetProfileSetting("difficulty", configuration_.difficulty);
     database_.SetProfileSetting("digits", configuration_.digits);
@@ -422,6 +521,7 @@ bool App::LoadAccount() {
         ? TrainingMode::Fixed : TrainingMode::Continuous;
     // Which topics to practise; nothing picked means everything.
     LoadPick();
+    LoadHonors();
     configuration_.terms = std::clamp(database_.GetProfileSetting("terms", 0), 0, kMaxTerms);
     configuration_.difficulty = std::clamp(database_.GetProfileSetting("difficulty", 1), 1, kMaxDifficulty);
     configuration_.digits = std::clamp(database_.GetProfileSetting("digits", 0), 0, kMaxDigits);
@@ -464,6 +564,7 @@ void App::SwitchAccount(long long id) {
     if (id <= 0 || id == database_.ActiveProfile()) return;
     RetryPendingAttempts();
     SaveActiveSession();
+    if (honorsDirty_) SaveHonors();
     if (!database_.SwitchProfile(id)) return;
     savedAttempts_ = 0;
     pendingAttempts_.clear();
@@ -563,7 +664,7 @@ void App::Shutdown() {
     if (!initialized_) return;
     RetryPendingAttempts();
     SaveActiveSession();
-    database_.SetProfileSetting("subjects", configuration_.subjectMask);
+    if (honorsDirty_) SaveHonors();
     database_.SetProfileSetting("terms", configuration_.terms);
     database_.SetProfileSetting("difficulty", configuration_.difficulty);
     database_.SetProfileSetting("adaptive", configuration_.mode == TrainingMode::Continuous ? 1 : 0);
@@ -1024,7 +1125,7 @@ void App::RenderHeader(const Layout& layout) {
     char levelText[32];
     std::snprintf(levelText, sizeof(levelText), Text(T_LevelFormat), level.level);
     const float levelWidth = TextWidth(fonts_.body, bodySize, levelText);
-    const std::string title = EvolutionName(level.level);
+    const std::string title = WornTitle();
     const float titleWidth = TextWidth(fonts_.body, bodySize, title.c_str());
     const std::string& account = database_.ActiveProfileName();
     const float levelGap = 26.0f * s;
@@ -1964,6 +2065,12 @@ void App::RenderSettingsAccount(Panel& panel) {
     std::snprintf(text, sizeof(text), Text(T_NextTitle), nextTitle, EvolutionName(nextTitle).c_str(),
         nextTitle - level_.level);
     line(text);
+    int honors = 0;
+    for (int index = 0; index < kHonorCount; ++index) {
+        if ((honorsEarned_ & (1 << index)) != 0) ++honors;
+    }
+    std::snprintf(text, sizeof(text), Text(T_HonorsCount), honors, kHonorCount);
+    line(text);
     if (nextAccent >= 0) {
         std::snprintf(text, sizeof(text), Text(T_NextAccent), AccentUnlockLevel(nextAccent),
             Text(static_cast<TextId>(T_ColorIndigo + nextAccent)));
@@ -2650,20 +2757,23 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
         if (!praise.empty()) praise_.Show(std::move(praise), now_, 0.2f, 1.0f, 0.3f, 8.0f * s, 0.0f, true);
 
         // Hidden remarks for answers that mean something: one at a time, and
-        // not too often, so finding one stays a small surprise.
+        // not too often, so finding one stays a small surprise. The honors
+        // count these answers whether or not the remark is shown.
+        const bool is42 = swapAnswer_ == "42";
+        const bool isPi = swapAnswer_ == "3.14" || swapAnswer_ == "314";
+        std::string digits = swapAnswer_;
+        digits.erase(std::remove_if(digits.begin(), digits.end(), [](char character) {
+            return character == '.' || character == '-';
+        }), digits.end());
+        const std::ptrdiff_t half = static_cast<std::ptrdiff_t>(digits.size() / 2);
+        const bool isPalindrome = digits.size() >= 3
+            && std::equal(digits.begin(), digits.begin() + half, digits.rbegin());
         if (attempt.firstTry && now_ >= eggUntil_) {
-            std::string digits = swapAnswer_;
-            digits.erase(std::remove_if(digits.begin(), digits.end(), [](char character) {
-                return character == '.' || character == '-';
-            }), digits.end());
-            const std::ptrdiff_t half = static_cast<std::ptrdiff_t>(digits.size() / 2);
-            const bool palindrome = digits.size() >= 3
-                && std::equal(digits.begin(), digits.begin() + half, digits.rbegin());
-            if (swapAnswer_ == "42") {
+            if (is42) {
                 ShowEgg(Text(T_Egg42), palette_.gold);
-            } else if (swapAnswer_ == "3.14" || swapAnswer_ == "314") {
+            } else if (isPi) {
                 ShowEgg(Text(T_EggPi), palette_.accent);
-            } else if (palindrome) {
+            } else if (isPalindrome) {
                 ShowEgg(Text(T_EggPalindrome), palette_.accent);
             } else if (streak == 7) {
                 ShowEgg(Text(T_EggLucky), palette_.gold);
@@ -2673,6 +2783,8 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
                 ShowEgg(quick, palette_.correct);
             }
         }
+        const int honor = UpdateHonors(question.subject, attempt.firstTry, elapsed, difficultyBefore,
+            isPi, is42, isPalindrome);
 
         if (levelAfter > levelBefore) {
             char levelText[32];
@@ -2689,7 +2801,11 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
             const bool newTitle = TitleStep(levelAfter) != TitleStep(levelBefore);
             const int accent = AccentUnlockedAt(levelAfter);
             const int nextTitle = NextTitleLevel(levelAfter);
-            if (newTitle) {
+            if (honor >= 0) {
+                sub.push_back({ Text(T_HonorUnlocked), fonts_.body, bodySize, palette_.gold });
+                sub.push_back({ u8"  ", fonts_.body, bodySize, palette_.gold });
+                sub.push_back({ Text(Honor(honor).title), fonts_.heading, headingSize, palette_.ink });
+            } else if (newTitle) {
                 sub.push_back({ Text(T_NewTitle), fonts_.body, bodySize, palette_.gold });
                 sub.push_back({ u8"  ", fonts_.body, bodySize, palette_.gold });
                 sub.push_back({ EvolutionName(levelAfter), fonts_.heading, headingSize, palette_.ink });
@@ -2741,6 +2857,17 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
             // The bar starts full and gold, then drains to where the new level
             // begins.
             xpFractionShown_ = 1.0f;
+        } else if (honor >= 0) {
+            // A title earned by doing, not by level: it gets a banner of its own.
+            banner_.Show({ { Text(T_HonorUnlocked), fonts_.body, bodySize, palette_.gold },
+                { u8"  ", fonts_.body, bodySize, palette_.gold },
+                { Text(Honor(honor).title), fonts_.heading, headingSize, palette_.gold } },
+                now_, 0.2f, 2.2f, 0.4f, 10.0f * s, 0.04f, true);
+            bannerSub_.Clear();
+            praise_.Clear();
+            Celebrate(bannerAnchor_, 40, 560.0f * s, 1.8f, static_cast<unsigned int>(honor) * 7919u + streak,
+                FxShape::Star);
+            Ripple(bannerAnchor_, now_, 0.8f, 16.0f * s, 90.0f * s, 1.6f * s, palette_.gold);
         }
     } else {
         // Keep the wrong answer on screen while it shakes, then clear it if
@@ -3198,6 +3325,47 @@ void App::RenderStatistics(const Layout& layout) {
             used += chipWidth + 8.0f * s;
         }
         ImGui::SetCursorScreenPos(ImVec2(top.x, ladderTop + std::max(ImGui::GetTextLineHeight(), chipHeight)));
+
+        // Honors: titles earned by doing, not by level. One of them can be worn
+        // in place of the level's own.
+        const float honorsTop = ladderTop + std::max(ImGui::GetTextLineHeight(), chipHeight) + 12.0f * s;
+        ImGui::SetCursorScreenPos(ImVec2(top.x, honorsTop));
+        ImGui::TextDisabled("%s", Text(T_HonorsTitle));
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", Text(T_HonorsNote));
+        const float honorsLabel = TextWidth(fonts_.body, bodySize, Text(T_HonorsTitle));
+        ChipFlow honors;
+        honors.Begin(palette_, ImGui::GetCursorPosX() + honorsLabel + 12.0f * s, ImGui::GetCursorPosX() + inner,
+            ImGui::GetCursorPosY() - 4.0f * s, chipHeight, 8.0f * s);
+        int locked = 0;
+        for (int index = 0; index < kHonorCount; ++index) {
+            const bool has = (honorsEarned_ & (1 << index)) != 0;
+            if (!has) {
+                ++locked;
+                continue;
+            }
+            if (honors.Chip("honor", Text(Honor(index).title), worn_ == index)) {
+                worn_ = worn_ == index ? -1 : index;
+                SaveHonors();
+            }
+            const ImVec2 chipMin = ImGui::GetItemRectMin();
+            const ImVec2 chipMax = ImGui::GetItemRectMax();
+            honorCenter_[index] = ImVec2((chipMin.x + chipMax.x) * 0.5f, (chipMin.y + chipMax.y) * 0.5f);
+        }
+        if (locked > 0) {
+            // The ones still to be found are one quiet chip; what each asks
+            // for is listed under the pointer.
+            char label[64];
+            std::snprintf(label, sizeof(label), Text(T_HonorsLockedCount), locked);
+            honors.Chip("honor", label, false, true);
+            if (ImGui::IsItemHovered()) {
+                ImGui::BeginTooltip();
+                for (int index = 0; index < kHonorCount; ++index) {
+                    if ((honorsEarned_ & (1 << index)) == 0) ImGui::TextUnformatted(Text(Honor(index).hint));
+                }
+                ImGui::EndTooltip();
+            }
+        }
+        ImGui::SetCursorScreenPos(ImVec2(top.x, ImGui::GetWindowPos().y + honors.Bottom()));
     }
     rule();
 

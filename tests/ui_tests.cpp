@@ -581,8 +581,9 @@ void RunChecks(Harness& h) {
     h.Shot("04-streak");
 
     Trace("level");
-    // Level up.
-    for (int index = 0; index < 12 && !app.TestBannerVisible(); ++index) {
+    // Level up. A banner may also announce an honor, so the loop runs until
+    // the level itself has risen.
+    for (int index = 0; index < 40 && app.TestLevel() < 2; ++index) {
         h.Wait(0.25);
         h.Type(app.TestQuestion().AnswerText());
     }
@@ -779,12 +780,24 @@ void RunChecks(Harness& h) {
     Check(app.TestDigits() == 0, "the digit count must return to automatic");
 
     Trace("stats");
-    // Statistics and history.
+    // Statistics and history. Seven right in a row earn the lucky star, which
+    // can be worn from the statistics page.
+    for (int index = 0; index < 7; ++index) {
+        h.Wait(0.25);
+        h.Type(app.TestQuestion().AnswerText());
+    }
+    Check((app.TestHonorsEarned() & (1 << 5)) != 0, "seven right in a row must earn the lucky star");
     h.Click(app.TestNavCenter(2));
     h.Frames(3);
     Check(HasWindow("SimpleMathRoot/MainContent"), "the statistics page must be reachable");
     Check(app.TestBestStreak() >= 5, "the statistics must show the best streak, not zero");
     h.Shot("08-statistics");
+    h.Click(app.TestHonorCenter(5));
+    h.Frames(3);
+    Check(app.TestWorn() == 5, "an earned honor must be wearable");
+    h.Click(app.TestHonorCenter(5));
+    h.Frames(3);
+    Check(app.TestWorn() == -1, "wearing it again must take it off");
     h.Click(app.TestNavCenter(3));
     h.Frames(3);
     Check(app.TestHistoryCount() == app.TestAnswered() + app.TestSkipped(),
@@ -1074,8 +1087,10 @@ void RunChecks(Harness& h) {
     app.TestTrainingPanel(false);
     h.Frames(3);
     // The level-up lines must fit between the header and the question even
-    // here, where the stage is at its shortest.
-    for (int index = 0; index < 60 && !app.TestBannerVisible(); ++index) {
+    // here, where the stage is at its shortest. A banner may also announce an
+    // honor, so the loop runs until the level itself has risen.
+    const int levelBeforeSmall = app.TestLevel();
+    for (int index = 0; index < 60 && app.TestLevel() == levelBeforeSmall; ++index) {
         h.Wait(0.25);
         h.Type(app.TestQuestion().AnswerText());
     }
@@ -1121,7 +1136,8 @@ void RunLayoutShots(Harness& h) {
     h.Shot("L02-answered");
 
     // A level up, for the banner and its celebration.
-    for (int index = 0; index < 60 && !app.TestBannerVisible(); ++index) {
+    const int levelBeforeShot = app.TestLevel();
+    for (int index = 0; index < 60 && app.TestLevel() == levelBeforeShot; ++index) {
         h.Wait(0.25);
         h.Type(app.TestQuestion().AnswerText());
     }

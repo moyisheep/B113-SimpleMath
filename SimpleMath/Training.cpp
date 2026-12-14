@@ -28,16 +28,16 @@ bool Chance(std::mt19937& random, double probability) {
     return std::uniform_real_distribution<double>(0.0, 1.0)(random) < probability;
 }
 
-// The levels at which the title changes: every five at first, then at every
-// milestone, up to the last of the named titles. After that the ladder goes
-// on for ever, a step every hundred levels, going round the same names again.
+// The levels at which the title changes: often at first, then at every
+// milestone, up to the last of the named titles. After that the last title
+// stays and gains a realm every hundred levels, for as long as it is used.
 const int kTitleLevels[] = {
-    1, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 60, 70, 80, 90, 100, 125, 150, 200,
+    1, 3, 5, 8, 12, 16, 20, 25, 30, 36, 42, 50, 60, 70, 80, 90, 100, 125, 150, 200,
     250, 300, 400, 500, 600, 700, 800, 900, 999
 };
 constexpr int kTitleCount = static_cast<int>(sizeof(kTitleLevels) / sizeof(kTitleLevels[0]));
-constexpr int kTitleRepeatFrom = 1000;
-constexpr int kTitleRepeatStep = 100;
+constexpr int kTitleRealmFrom = 1000;
+constexpr int kTitleRealmStep = 100;
 
 // The topics that exist, each once, in the order they were chosen.
 std::vector<int> KnownTopics(const std::vector<int>& topics) {
@@ -852,8 +852,8 @@ int DifficultyForDigits(int digits) {
 
 int TitleStep(int level) {
     level = std::max(1, level);
-    if (level >= kTitleRepeatFrom) {
-        return kTitleCount + (level - kTitleRepeatFrom) / kTitleRepeatStep;
+    if (level >= kTitleRealmFrom) {
+        return kTitleCount + (level - kTitleRealmFrom) / kTitleRealmStep;
     }
     int index = 0;
     for (int step = 0; step < kTitleCount; ++step) {
@@ -865,12 +865,12 @@ int TitleStep(int level) {
 std::string EvolutionName(int level) {
     // A keepsake, not a lock: nothing in the trainer depends on the title.
     const int step = TitleStep(level);
-    const char* name = Text(static_cast<TextId>(T_Title01 + step % kTitleCount));
+    const char* name = Text(static_cast<TextId>(T_Title01 + std::min(step, kTitleCount - 1)));
     if (step < kTitleCount) return name;
-    // The ladder has gone round: the names come again, with the round on them.
-    char round[96];
-    std::snprintf(round, sizeof(round), Text(T_TitleRound), name, step / kTitleCount + 1);
-    return round;
+    // The last title stays; what grows is the realm it is held in.
+    char realm[96];
+    std::snprintf(realm, sizeof(realm), Text(T_TitleRealm), name, step - kTitleCount + 2);
+    return realm;
 }
 
 int NextTitleLevel(int level) {
@@ -884,7 +884,7 @@ int TitleCount() {
 int TitleLevel(int index) {
     index = std::max(0, index);
     if (index < kTitleCount) return kTitleLevels[index];
-    return kTitleRepeatFrom + (index - kTitleCount) * kTitleRepeatStep;
+    return kTitleRealmFrom + (index - kTitleCount) * kTitleRealmStep;
 }
 
 const char* OperationName(Operation operation) {

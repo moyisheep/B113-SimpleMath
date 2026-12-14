@@ -1,4 +1,5 @@
 #include "Database.h"
+#include "Honors.h"
 #include "Strings.h"
 #include "Topics.h"
 #include "Training.h"
@@ -315,13 +316,15 @@ void TestProgression() {
         && smm::MaxDigits(smm::Operation::Square) == 4, "各题型位数上限错误");
     Check(std::string(smm::EvolutionName(1)) == u8"初露锋芒", "初始等级称谓错误");
     Check(std::string(smm::EvolutionName(5)) == u8"渐入佳境", "等级称谓错误");
-    Check(std::string(smm::EvolutionName(12)) == u8"稳步精进" && std::string(smm::EvolutionName(40)) == u8"速算行者"
-        && std::string(smm::EvolutionName(999)) == u8"数的尽头", "长期等级称谓错误");
-    // From level 1000 on the ladder goes round the same names again.
-    Check(std::string(smm::EvolutionName(1000)) == u8"初露锋芒 · 第 2 轮"
-        && std::string(smm::EvolutionName(3700)) == u8"数的尽头 · 第 2 轮"
-        && std::string(smm::EvolutionName(3800)) == u8"初露锋芒 · 第 3 轮", "无限称号阶梯错误");
-    Check(smm::NextTitleLevel(1) == 5 && smm::NextTitleLevel(5) == 10 && smm::NextTitleLevel(100) == 125
+    Check(std::string(smm::EvolutionName(12)) == u8"进位骑士" && std::string(smm::EvolutionName(40)) == u8"估算诗人"
+        && std::string(smm::EvolutionName(42)) == u8"宇宙知己"
+        && std::string(smm::EvolutionName(999)) == u8"∞ 的邻居", "长期等级称谓错误");
+    // From level 1000 on the last title stays and gains a realm.
+    Check(std::string(smm::EvolutionName(1000)) == u8"∞ 的邻居 · 第 2 重"
+        && std::string(smm::EvolutionName(3700)) == u8"∞ 的邻居 · 第 29 重"
+        && std::string(smm::EvolutionName(3800)) == u8"∞ 的邻居 · 第 30 重", "无限称号阶梯错误");
+    Check(smm::NextTitleLevel(1) == 3 && smm::NextTitleLevel(3) == 5 && smm::NextTitleLevel(5) == 8
+        && smm::NextTitleLevel(42) == 50 && smm::NextTitleLevel(100) == 125
         && smm::NextTitleLevel(200) == 250 && smm::NextTitleLevel(998) == 999 && smm::NextTitleLevel(999) == 1000
         && smm::NextTitleLevel(1000) == 1100 && smm::NextTitleLevel(1099) == 1100
         && smm::NextTitleLevel(100000) == 100100, "下一称号的等级错误");
@@ -329,7 +332,7 @@ void TestProgression() {
     for (int level = 1; level < 200000; level += 37) {
         Check(smm::NextTitleLevel(level) > level, "任何等级都应有下一个称号");
     }
-    Check(smm::TitleCount() == 28 && smm::TitleLevel(0) == 1 && smm::TitleLevel(1) == 5
+    Check(smm::TitleCount() == 29 && smm::TitleLevel(0) == 1 && smm::TitleLevel(1) == 3
         && smm::TitleLevel(smm::TitleCount() - 1) == 999 && smm::TitleLevel(smm::TitleCount()) == 1000
         && smm::TitleLevel(smm::TitleCount() + 1) == 1100, "称号阶梯错误");
     for (int step = 1; step < 400; ++step) {
@@ -343,6 +346,47 @@ void TestProgression() {
     Check(std::string(smm::OperationName(smm::Operation::Sequence)) == "Multi-step", "英文题型名称错误");
     Check(std::string(smm::SubjectName(smm::Subject::Physics)) == "Physics", "英文学科名称错误");
     smm::SetLanguage(smm::Language::Chinese);
+
+    // Honors: each is earned by its own kind of doing, and by nothing else.
+    smm::HonorProgress progress;
+    for (int index = 0; index < smm::kHonorCount; ++index) {
+        Check(!smm::HonorEarned(index, progress), "一项成就都不应凭空获得");
+    }
+    progress.fastAnswers = 20;
+    Check(smm::HonorEarned(0, progress) && !smm::HonorEarned(1, progress), "闪电手应只看出手快慢");
+    progress = smm::HonorProgress();
+    progress.comebacks = 20;
+    Check(smm::HonorEarned(1, progress), "不屈应看答错后重来");
+    progress = smm::HonorProgress();
+    progress.piAnswers = 5;
+    progress.answer42 = 5;
+    progress.palindromes = 5;
+    Check(smm::HonorEarned(2, progress) && smm::HonorEarned(3, progress) && smm::HonorEarned(4, progress),
+        "三个彩蛋称号应各自计数");
+    progress = smm::HonorProgress();
+    progress.bestStreak = 7;
+    Check(smm::HonorEarned(5, progress) && !smm::HonorEarned(6, progress), "幸运星应只看七连");
+    progress.bestStreak = 100;
+    Check(smm::HonorEarned(6, progress), "百连应看一百连");
+    progress = smm::HonorProgress();
+    progress.todayAnswered = 100;
+    progress.totalAnswered = 1000;
+    Check(smm::HonorEarned(7, progress) && smm::HonorEarned(8, progress) && !smm::HonorEarned(9, progress),
+        "百题斩与千题应各看各的数");
+    progress.totalAnswered = 10000;
+    Check(smm::HonorEarned(9, progress), "万题应看一万题");
+    progress = smm::HonorProgress();
+    progress.subjectsSeen = (1 << (smm::kSubjectCount + 1)) - 2;
+    Check(smm::HonorEarned(10, progress), "全科生应看每个学科都练过");
+    progress = smm::HonorProgress();
+    progress.nightAnswers = 1;
+    progress.dawnAnswers = 1;
+    progress.topLevelAnswers = 10;
+    progress.dayStreak = 10;
+    Check(smm::HonorEarned(11, progress) && smm::HonorEarned(12, progress) && smm::HonorEarned(13, progress)
+        && smm::HonorEarned(14, progress), "夜航、晨读、满级挑战与十日谈应各自成立");
+    Check(smm::Honor(0).title == smm::T_HonorQuick && smm::Honor(smm::kHonorCount - 1).title == smm::T_HonorTenDays,
+        "成就的称号应按顺序排列");
 }
 
 void TestRetryAndContinuous() {

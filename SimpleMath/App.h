@@ -2,6 +2,7 @@
 
 #include "Database.h"
 #include "Effects.h"
+#include "Honors.h"
 #include "Strings.h"
 #include "Theme.h"
 #include "Training.h"
@@ -233,6 +234,15 @@ private:
     int PickedInSubject(Subject subject) const;
     // Every topic a subject offers, as ids.
     static std::vector<int> TopicsOf(Subject subject);
+    // Honors: what the account has done that they look at, the ones it has
+    // earned (bit i is honor i), and the one it wears in place of its title.
+    void LoadHonors();
+    void SaveHonors();
+    // Counts what the answer just given adds. Returns the first honor it
+    // earned, or -1.
+    int UpdateHonors(Subject subject, bool firstTry, double elapsed, int difficulty, bool eggPi, bool egg42,
+        bool eggPalindrome);
+    std::string WornTitle() const;
     void SaveDifficulty();
     // A new question in place of the current one, without counting anything.
     void ApplyQuestionChange();
@@ -258,6 +268,11 @@ private:
     std::vector<std::string> advice_;
     std::vector<ProfileInfo> accounts_;
     LevelInfo level_;
+    HonorProgress honors_;
+    int honorsEarned_ = 0;
+    int worn_ = -1;
+    long long lifetimeAnswered_ = 0;
+    bool honorsDirty_ = false;
     TrainingSettings configuration_;
     TrainingSession session_;
     Page page_ = Page::Practice;
@@ -381,6 +396,7 @@ private:
     std::vector<std::pair<int, ImVec2>> tileCenters_;
     ImVec2 selectAllCenter_{0.0f, 0.0f};
     ImVec2 clearCenter_{0.0f, 0.0f};
+    ImVec2 honorCenter_[kHonorCount]{};
     ImVec2 heroCenter_{0.0f, 0.0f};
     ImVec2 heroMin_{0.0f, 0.0f};
     ImVec2 heroMax_{0.0f, 0.0f};
@@ -497,6 +513,9 @@ public:
     }
     std::vector<int> TestTopics() const { return configuration_.topics; }
     bool TestPicked(int topic) const { return IsPicked(topic); }
+    int TestHonorsEarned() const { return honorsEarned_; }
+    int TestWorn() const { return worn_; }
+    ImVec2 TestHonorCenter(int index) const { return honorCenter_[index]; }
     void TestSetTerms(int terms) { SetTerms(terms); }
     int TestTerms() const { return configuration_.terms; }
     void TestSetOperation(Operation operation) { SetOperation(operation); }

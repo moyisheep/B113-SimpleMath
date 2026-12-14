@@ -257,7 +257,7 @@ int DifficultyForDigits(int digits);
 // The step of the title ladder a level has reached.
 int TitleStep(int level);
 // The title of a level. The named titles come first; from level 1000 on the
-// ladder goes round the same names again, a step every hundred levels.
+// last of them stays and gains a realm every hundred levels.
 std::string EvolutionName(int level);
 // The level at which the title next changes. There is always one.
 int NextTitleLevel(int level);
