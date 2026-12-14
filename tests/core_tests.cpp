@@ -255,7 +255,7 @@ void TestTopics() {
             }
         }
     }
-    Check(smm::TopicCount() >= 60, "题库应包含全部学科题型");
+    Check(smm::TopicCount() >= 80, "题库应包含全部学科题型");
     Check(smm::FirstTopicOf(smm::Subject::Arithmetic) == -1, "算术没有学科题型条目");
     for (int index = 2; index <= smm::kSubjectCount; ++index) {
         const auto subject = static_cast<smm::Subject>(index);

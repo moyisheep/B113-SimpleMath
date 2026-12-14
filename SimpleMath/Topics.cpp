@@ -873,6 +873,257 @@ void GenBandwidth(Maker& m) {
 
 // ----------------------------------------------------------------- Table ----
 
+// ------------------------------------------- More topics, by subject ----
+// Every answer is a whole number or has at most two decimals, and a result
+// that is whole is worked out in whole numbers, so it is typed as it is shown.
+
+// amount ÷ 1000, the factor the small units share.
+void Thousandths(Maker& m, int amount) {
+    m.Prompt(Whole(amount) + kDivide + "1000");
+    m.Done(amount / 1000.0);
+}
+
+void GenMinS(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    // Quarter minutes, so the seconds are always whole.
+    const int quarters = tier == 1 ? Int(m.random, 4, 36) : tier == 2 ? Int(m.random, 4, 48) : Int(m.random, 4, 120);
+    m.Prompt(Num(quarters / 4.0) + kTimes + "60");
+    m.Done(quarters * 15.0);
+}
+
+void GenGKg(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    Thousandths(m, tier == 1 ? Int(m.random, 1, 9) * 100 : tier == 2 ? Int(m.random, 1, 60) * 50
+        : Int(m.random, 1, 500) * 10);
+}
+
+void GenM2Cm2(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    const int tenths = tier == 1 ? Int(m.random, 10, 50) : tier == 2 ? Int(m.random, 5, 100) : Int(m.random, 1, 250);
+    m.Prompt(Num(tenths / 10.0) + kTimes + "10000");
+    m.Done(tenths * 1000.0);
+}
+
+void GenCm3L(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    Thousandths(m, tier == 1 ? Int(m.random, 1, 9) * 100 : tier == 2 ? Int(m.random, 1, 80) * 50
+        : Int(m.random, 1, 500) * 10);
+}
+
+void GenCubeSurface(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    const int side = tier == 1 ? Int(m.random, 1, 9) : tier == 2 ? Int(m.random, 2, 20) : Int(m.random, 5, 40);
+    m.Prompt("6" + kTimes + Whole(side) + u8"²");
+    m.Done(6.0 * side * side);
+}
+
+void GenTrapezoidArea(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    const int top = tier == 1 ? Int(m.random, 2, 9) : tier == 2 ? Int(m.random, 3, 30) : Int(m.random, 10, 99);
+    const int bottom = tier == 1 ? Int(m.random, 2, 9) : tier == 2 ? Int(m.random, 3, 30) : Int(m.random, 10, 99);
+    // An even height keeps the half exact.
+    const int height = 2 * (tier == 1 ? Int(m.random, 1, 5) : tier == 2 ? Int(m.random, 2, 12) : Int(m.random, 3, 25));
+    m.Prompt("(" + Whole(top) + kPlus + Whole(bottom) + ")" + kTimes + Whole(height) + kDivide + "2");
+    m.Done((top + bottom) * height / 2.0);
+}
+
+void GenPolygonAngles(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    const int sides = tier == 1 ? Int(m.random, 3, 8) : tier == 2 ? Int(m.random, 5, 20) : Int(m.random, 10, 60);
+    m.Prompt("(" + Whole(sides) + kMinus + "2)" + kTimes + "180");
+    m.Done((sides - 2) * 180.0);
+}
+
+void GenSphereSurface(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    const int radius = tier == 1 ? Int(m.random, 1, 5) : tier == 2 ? Int(m.random, 2, 12) : Int(m.random, 5, 30);
+    m.Prompt("4" + kTimes + "3.14" + kTimes + Whole(radius) + u8"²");
+    // 4 × 3.14 × r² in hundredths, so a whole result stays whole.
+    m.Done(4 * 314 * radius * radius / 100.0);
+}
+
+void GenWork(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    const int force = tier == 1 ? Int(m.random, 1, 9) * 10 : tier == 2 ? Int(m.random, 2, 50) : Int(m.random, 5, 200) * 2;
+    const int distance = tier == 1 ? Int(m.random, 1, 9) : tier == 2 ? Int(m.random, 2, 30) : Int(m.random, 5, 100) * 2;
+    m.Prompt(Whole(force) + kTimes + Whole(distance));
+    m.Done(force * distance * 1.0);
+}
+
+void GenMomentum(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    const int mass = tier == 1 ? Int(m.random, 1, 9) : tier == 2 ? Int(m.random, 2, 30) : Int(m.random, 2, 50);
+    const int speed = tier == 1 ? Int(m.random, 1, 9) : tier == 2 ? Int(m.random, 2, 25) : Int(m.random, 1, 40) * 2;
+    m.Prompt(Whole(mass) + kTimes + Whole(speed));
+    m.Done(mass * speed * 1.0);
+}
+
+void GenWaveSpeed(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    const int frequency = tier == 1 ? Int(m.random, 1, 9) * 10 : tier == 2 ? Int(m.random, 2, 50) * 10 : Int(m.random, 10, 500);
+    // The wavelength in hundredths of a metre keeps the product in hundredths.
+    const int wavelength = tier == 1 ? Int(m.random, 50, 500) : tier == 2 ? Int(m.random, 20, 1000) : Int(m.random, 5, 2000);
+    m.Prompt(Whole(frequency) + kTimes + Num(wavelength / 100.0));
+    m.Done(frequency * wavelength / 100.0);
+}
+
+void GenCharge(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    const int current = tier == 1 ? Int(m.random, 1, 9) : tier == 2 ? Int(m.random, 2, 40) : Int(m.random, 1, 100);
+    const int seconds = tier == 1 ? Int(m.random, 1, 9) : tier == 2 ? Int(m.random, 2, 60) : Int(m.random, 10, 600);
+    m.Prompt(Whole(current) + kTimes + Whole(seconds));
+    m.Done(current * seconds * 1.0);
+}
+
+void GenTransformer(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    static const int small[] = { 2, 3, 4, 5 };
+    static const int medium[] = { 2, 3, 4, 5, 6, 8, 10 };
+    static const int large[] = { 3, 4, 5, 6, 8, 10, 12, 15, 20 };
+    const int primary = tier == 1 ? small[Int(m.random, 0, 3)]
+        : tier == 2 ? medium[Int(m.random, 0, 6)] : large[Int(m.random, 0, 8)];
+    const int secondary = tier == 1 ? Int(m.random, 1, 9) : tier == 2 ? Int(m.random, 1, 20) : Int(m.random, 2, 50);
+    const int turns = tier == 1 ? Int(m.random, 1, 9) : tier == 2 ? Int(m.random, 2, 30) : Int(m.random, 5, 100);
+    // A voltage that is a whole multiple of the primary turns keeps the ratio exact.
+    const int voltage = primary * turns;
+    m.Prompt(Whole(voltage) + kTimes + Whole(secondary) + kDivide + Whole(primary));
+    m.Done(turns * secondary * 1.0);
+}
+
+void GenCapacitorEnergy(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    // An even voltage keeps the half exact.
+    const int voltage = 2 * (tier == 1 ? Int(m.random, 1, 5) : tier == 2 ? Int(m.random, 3, 15) : Int(m.random, 5, 30));
+    const int capacitance = tier == 1 ? Int(m.random, 1, 9) : tier == 2 ? Int(m.random, 2, 30) : Int(m.random, 1, 20) * 2;
+    m.Prompt(Whole(capacitance) + kTimes + Whole(voltage) + u8"²" + kDivide + "2");
+    m.Done(capacitance * voltage * voltage / 2.0);
+}
+
+void GenTitration(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    static const int small[] = { 2, 5, 10 };
+    static const int medium[] = { 5, 10, 20, 25 };
+    static const int large[] = { 10, 20, 25, 50 };
+    const int standard = tier == 1 ? small[Int(m.random, 0, 2)]
+        : tier == 2 ? medium[Int(m.random, 0, 3)] : large[Int(m.random, 0, 3)];
+    const int factor = tier == 1 ? Int(m.random, 1, 5) : tier == 2 ? Int(m.random, 1, 9) : Int(m.random, 2, 12);
+    // The concentration in hundredths, so a whole multiple of it stays in hundredths.
+    const int hundredths = tier == 1 ? Int(m.random, 1, 10) : tier == 2 ? Int(m.random, 1, 40) : Int(m.random, 1, 500);
+    m.Prompt(Num(hundredths / 100.0) + kTimes + Whole(standard * factor) + kDivide + Whole(standard));
+    m.Done(hundredths * factor / 100.0);
+}
+
+void GenHalfLife(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    const int halvings = tier == 1 ? Int(m.random, 1, 4) : tier == 2 ? Int(m.random, 2, 8) : Int(m.random, 3, 12);
+    const int left = tier == 1 ? Int(m.random, 1, 9) : tier == 2 ? Int(m.random, 2, 30) : Int(m.random, 5, 200);
+    m.Prompt(Whole(left << halvings) + kDivide + "2" + Superscript(halvings));
+    m.Done(left * 1.0);
+}
+
+void GenGenotypeCount(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    // A population in hundreds and a frequency in tenths: the product is whole.
+    const int population = tier == 1 ? Int(m.random, 1, 9) * 100 : tier == 2 ? Int(m.random, 1, 20) * 100
+        : Int(m.random, 1, 100) * 100;
+    const int tenths = tier == 1 ? Int(m.random, 1, 9) : tier == 2 ? Int(m.random, 1, 9) : Int(m.random, 2, 9);
+    m.Prompt(Whole(population) + kTimes + Num(tenths / 10.0) + u8"²");
+    m.Done(population * tenths * tenths / 100.0);
+}
+
+void GenGrowthRate(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    const int hundreds = tier == 1 ? Int(m.random, 2, 10) : tier == 2 ? Int(m.random, 5, 40) : Int(m.random, 10, 200);
+    const int perMille = 10 * (tier == 1 ? Int(m.random, 1, 5) : tier == 2 ? Int(m.random, 1, 12) : Int(m.random, 1, 30));
+    const int population = hundreds * 100;
+    const int deaths = Int(m.random, 1, population / 2);
+    // The difference is a whole part of the population, so the rate per thousand is whole.
+    const int births = deaths + hundreds * perMille / 10;
+    m.Prompt("(" + Whole(births) + kMinus + Whole(deaths) + ")" + kDivide + Whole(population) + kTimes + "1000");
+    m.Done(perMille * 1.0);
+}
+
+void GenCardiacOutput(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    const int rate = tier == 1 ? Int(m.random, 5, 9) * 10 : tier == 2 ? Int(m.random, 40, 180) : Int(m.random, 40, 200);
+    const int stroke = tier == 1 ? Int(m.random, 5, 9) * 10 : tier == 2 ? Int(m.random, 8, 24) * 5 : Int(m.random, 1, 150) * 2;
+    m.Prompt(Whole(rate) + kTimes + Whole(stroke));
+    m.Done(rate * stroke * 1.0);
+}
+
+void GenProfitMargin(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    const int hundreds = tier == 1 ? Int(m.random, 1, 9) : tier == 2 ? Int(m.random, 2, 40) : Int(m.random, 5, 200);
+    const int percent = tier == 1 ? Int(m.random, 1, 9) * 10 : tier == 2 ? Int(m.random, 1, 19) * 5 : Int(m.random, 1, 99);
+    // A price in whole hundreds and a cost that is a whole part of it.
+    const int price = hundreds * 100;
+    const int cost = hundreds * (100 - percent);
+    m.Prompt("(" + Whole(price) + kMinus + Whole(cost) + ")" + kDivide + Whole(price) + kTimes + "100");
+    m.Done(percent * 1.0);
+}
+
+void GenMarkup(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    // A cost that shares the hundred with the percentage keeps the result whole.
+    const int cost = tier == 1 ? Int(m.random, 1, 20) * 100 : tier == 2 ? Int(m.random, 1, 100) * 20 : Int(m.random, 1, 1000) * 20;
+    const int percent = tier == 1 ? Int(m.random, 1, 6) * 10 : tier == 2 ? Int(m.random, 1, 19) * 5 : Int(m.random, 1, 60) * 5;
+    m.Prompt(Whole(cost) + kTimes + "(100" + kPlus + Whole(percent) + ")" + kDivide + "100");
+    m.Done(cost * (100 + percent) / 100 * 1.0);
+}
+
+void GenInstallment(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    const int months = tier == 1 ? Int(m.random, 2, 6) : tier == 2 ? Int(m.random, 3, 24) : Int(m.random, 6, 60);
+    const int each = tier == 1 ? Int(m.random, 10, 99) : tier == 2 ? Int(m.random, 20, 500) : Int(m.random, 5, 2000) * 2;
+    m.Prompt(Whole(months * each) + kDivide + Whole(months));
+    m.Done(each * 1.0);
+}
+
+void GenTip(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    const int bill = tier == 1 ? Int(m.random, 1, 20) * 100 : tier == 2 ? Int(m.random, 1, 200) * 100 : Int(m.random, 1, 500) * 10;
+    const int percent = tier == 1 ? Int(m.random, 1, 4) * 5 : tier == 2 ? Int(m.random, 1, 12) * 5 : Int(m.random, 1, 30) * 10;
+    m.Prompt(Whole(bill) + kTimes + Whole(percent) + kDivide + "100");
+    m.Done(bill * percent / 100 * 1.0);
+}
+
+std::string OctalText(int value, int digits) {
+    std::string text;
+    for (int index = digits - 1; index >= 0; --index) {
+        text += static_cast<char>('0' + ((value >> (3 * index)) & 7));
+    }
+    return text;
+}
+
+void GenOctal(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    const int digits = tier == 1 ? Int(m.random, 2, 3) : tier == 2 ? Int(m.random, 3, 5) : Int(m.random, 4, 7);
+    int value = Int(m.random, 1, 7);
+    for (int index = 1; index < digits; ++index) value = value * 8 + Int(m.random, 0, 7);
+    m.Prompt(OctalText(value, digits) + Subscript(8));
+    m.Done(value * 1.0);
+}
+
+void GenSubnetHosts(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    const int bits = tier == 1 ? Int(m.random, 2, 8) : tier == 2 ? Int(m.random, 3, 16) : Int(m.random, 8, 24);
+    m.Prompt("2" + Superscript(bits) + kMinus + "2");
+    m.Done(std::pow(2.0, bits) - 2.0);
+}
+
+void GenTransferTime(Maker& m) {
+    const int tier = Tier(m.q.difficulty);
+    static const int small[] = { 1, 2, 4, 5 };
+    static const int medium[] = { 1, 2, 4, 5, 8, 10 };
+    static const int large[] = { 2, 4, 5, 8, 10, 25, 50 };
+    // A speed that is a whole multiple of 8 makes the megabits a whole number.
+    const int speed = 8 * (tier == 1 ? small[Int(m.random, 0, 3)]
+        : tier == 2 ? medium[Int(m.random, 0, 5)] : large[Int(m.random, 0, 6)]);
+    const int seconds = tier == 1 ? Int(m.random, 2, 20) : tier == 2 ? Int(m.random, 5, 120) : Int(m.random, 10, 600);
+    m.Prompt(Whole(speed / 8 * seconds) + kTimes + "8" + kDivide + Whole(speed));
+    m.Done(seconds * 1.0);
+}
+
 struct Entry {
     TopicInfo info;
     Generator generate;
@@ -891,6 +1142,10 @@ const Entry kTopics[] = {
     { { 109, Subject::Units, "f_c", T_TopicFahrenheitCelsius, 3, 0.8 }, GenFahrenheitCelsius },
     { { 110, Subject::Units, "kmh_ms", T_TopicKmhMs, 2, 0.0 }, GenKmhMs },
     { { 111, Subject::Units, "ms_kmh", T_TopicMsKmh, 2, 0.0 }, GenMsKmh },
+    { { 112, Subject::Units, "min_s", T_TopicMinS, 1, 0.0 }, GenMinS },
+    { { 113, Subject::Units, "g_kg", T_TopicGKg, 1, 0.0 }, GenGKg },
+    { { 114, Subject::Units, "m2_cm2", T_TopicM2Cm2, 1, 0.0 }, GenM2Cm2 },
+    { { 115, Subject::Units, "cm3_l", T_TopicCm3L, 1, 0.0 }, GenCm3L },
 
     { { 120, Subject::Geometry, "rect_area", T_TopicRectArea, 1, 0.0 }, GenRectArea },
     { { 121, Subject::Geometry, "triangle_area", T_TopicTriangleArea, 1, 0.8 }, GenTriangleArea },
@@ -900,6 +1155,10 @@ const Entry kTopics[] = {
     { { 125, Subject::Geometry, "cylinder_volume", T_TopicCylinderVolume, 3, 1.5 }, GenCylinderVolume },
     { { 126, Subject::Geometry, "pythagoras", T_TopicPythagoras, 3, 1.5 }, GenPythagoras },
     { { 127, Subject::Geometry, "perimeter", T_TopicPerimeter, 1, 0.8 }, GenPerimeter },
+    { { 128, Subject::Geometry, "cube_surface", T_TopicCubeSurface, 1, 0.0 }, GenCubeSurface },
+    { { 129, Subject::Geometry, "trapezoid_area", T_TopicTrapezoidArea, 2, 0.8 }, GenTrapezoidArea },
+    { { 130, Subject::Geometry, "polygon_angles", T_TopicPolygonAngles, 1, 0.0 }, GenPolygonAngles },
+    { { 131, Subject::Geometry, "sphere_surface", T_TopicSphereSurface, 3, 1.5 }, GenSphereSurface },
 
     { { 140, Subject::Physics, "sci_notation", T_TopicSciNotation, 3, 1.5 }, GenSciNotation },
     { { 141, Subject::Physics, "kinetic", T_TopicKinetic, 3, 1.5 }, GenKinetic },
@@ -910,6 +1169,9 @@ const Entry kTopics[] = {
     { { 146, Subject::Physics, "pressure", T_TopicPressure, 3, 0.0 }, GenPressure },
     { { 147, Subject::Physics, "gravity", T_TopicGravity, 3, 0.8 }, GenGravity },
     { { 148, Subject::Physics, "frequency", T_TopicFrequency, 4, 0.0 }, GenFrequency },
+    { { 149, Subject::Physics, "work", T_TopicWork, 1, 0.0 }, GenWork },
+    { { 150, Subject::Physics, "momentum", T_TopicMomentum, 1, 0.0 }, GenMomentum },
+    { { 151, Subject::Physics, "wave_speed", T_TopicWaveSpeed, 2, 0.8 }, GenWaveSpeed },
 
     { { 160, Subject::Circuits, "ohm_current", T_TopicOhmCurrent, 2, 0.0 }, GenOhmCurrent },
     { { 161, Subject::Circuits, "ohm_voltage", T_TopicOhmVoltage, 2, 0.0 }, GenOhmVoltage },
@@ -919,6 +1181,9 @@ const Entry kTopics[] = {
     { { 165, Subject::Circuits, "parallel", T_TopicParallel, 3, 1.5 }, GenParallel },
     { { 166, Subject::Circuits, "divider", T_TopicDivider, 3, 1.5 }, GenDivider },
     { { 167, Subject::Circuits, "energy", T_TopicEnergy, 3, 1.5 }, GenEnergy },
+    { { 168, Subject::Circuits, "charge", T_TopicCharge, 1, 0.0 }, GenCharge },
+    { { 169, Subject::Circuits, "transformer", T_TopicTransformer, 2, 1.5 }, GenTransformer },
+    { { 170, Subject::Circuits, "capacitor_energy", T_TopicCapacitorEnergy, 3, 1.5 }, GenCapacitorEnergy },
 
     { { 180, Subject::Chemistry, "molar_mass", T_TopicMolarMass, 2, 1.5 }, GenMolarMass },
     { { 181, Subject::Chemistry, "mole", T_TopicMole, 2, 0.0 }, GenMole },
@@ -927,6 +1192,8 @@ const Entry kTopics[] = {
     { { 184, Subject::Chemistry, "concentration", T_TopicConcentration, 3, 0.0 }, GenConcentration },
     { { 185, Subject::Chemistry, "yield", T_TopicYield, 3, 1.5 }, GenYield },
     { { 186, Subject::Chemistry, "gas_volume", T_TopicGasVolume, 3, 0.0 }, GenGasVolume },
+    { { 187, Subject::Chemistry, "titration", T_TopicTitration, 3, 1.5 }, GenTitration },
+    { { 188, Subject::Chemistry, "half_life", T_TopicHalfLife, 2, 1.5 }, GenHalfLife },
 
     { { 200, Subject::Biology, "dilution_factor", T_TopicDilutionFactor, 2, 1.5 }, GenDilutionFactor },
     { { 201, Subject::Biology, "cell_count", T_TopicCellCount, 2, 1.5 }, GenCellCount },
@@ -934,6 +1201,9 @@ const Entry kTopics[] = {
     { { 203, Subject::Biology, "doubling", T_TopicDoubling, 2, 0.8 }, GenDoubling },
     { { 204, Subject::Biology, "bio_concentration", T_TopicBioConcentration, 3, 0.0 }, GenBioConcentration },
     { { 205, Subject::Biology, "bmi", T_TopicBmi, 3, 0.8 }, GenBmi },
+    { { 206, Subject::Biology, "genotype_count", T_TopicGenotypeCount, 2, 0.8 }, GenGenotypeCount },
+    { { 207, Subject::Biology, "growth_rate", T_TopicGrowthRate, 3, 1.5 }, GenGrowthRate },
+    { { 208, Subject::Biology, "cardiac_output", T_TopicCardiacOutput, 1, 0.0 }, GenCardiacOutput },
 
     { { 220, Subject::Finance, "discount", T_TopicDiscount, 1, 0.0 }, GenDiscount },
     { { 221, Subject::Finance, "tax", T_TopicTax, 2, 0.0 }, GenTax },
@@ -941,13 +1211,20 @@ const Entry kTopics[] = {
     { { 223, Subject::Finance, "exchange", T_TopicExchange, 2, 0.0 }, GenExchange },
     { { 224, Subject::Finance, "change_rate", T_TopicChangeRate, 3, 1.5 }, GenChangeRate },
     { { 225, Subject::Finance, "unit_price", T_TopicUnitPrice, 1, 0.0 }, GenUnitPrice },
+    { { 226, Subject::Finance, "profit_margin", T_TopicProfitMargin, 3, 1.5 }, GenProfitMargin },
+    { { 227, Subject::Finance, "markup", T_TopicMarkup, 2, 1.5 }, GenMarkup },
+    { { 228, Subject::Finance, "installment", T_TopicInstallment, 1, 0.0 }, GenInstallment },
+    { { 229, Subject::Finance, "tip", T_TopicTip, 1, 0.0 }, GenTip },
 
     { { 240, Subject::Computing, "binary", T_TopicBinary, 2, 0.8 }, GenBinary },
     { { 241, Subject::Computing, "hex", T_TopicHex, 3, 0.8 }, GenHex },
     { { 242, Subject::Computing, "power_of_two", T_TopicPowerOfTwo, 2, 0.8 }, GenPowerOfTwo },
     { { 243, Subject::Computing, "storage", T_TopicStorage, 2, 0.0 }, GenStorage },
     { { 244, Subject::Computing, "bitwise", T_TopicBitwise, 3, 1.5 }, GenBitwise },
-    { { 245, Subject::Computing, "bandwidth", T_TopicBandwidth, 2, 0.0 }, GenBandwidth }
+    { { 245, Subject::Computing, "bandwidth", T_TopicBandwidth, 2, 0.0 }, GenBandwidth },
+    { { 246, Subject::Computing, "octal", T_TopicOctal, 2, 0.8 }, GenOctal },
+    { { 247, Subject::Computing, "subnet_hosts", T_TopicSubnetHosts, 2, 0.8 }, GenSubnetHosts },
+    { { 248, Subject::Computing, "transfer_time", T_TopicTransferTime, 2, 1.5 }, GenTransferTime }
 };
 
 constexpr int kTopicTotal = static_cast<int>(sizeof(kTopics) / sizeof(kTopics[0]));
