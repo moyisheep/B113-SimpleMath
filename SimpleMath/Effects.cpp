@@ -83,7 +83,8 @@ void FxBurst::Clear() {
 }
 
 void FxBurst::Launch(ImVec2 origin, int count, float direction, float spread, float minSpeed, float maxSpeed,
-    const std::vector<ImVec4>& colors, std::mt19937& random, double startTime, float duration) {
+    const std::vector<ImVec4>& colors, std::mt19937& random, double startTime, float duration,
+    FxShape shape, float weight, float delay) {
     if (colors.empty()) return;
     std::uniform_real_distribution<float> unit(0.0f, 1.0f);
     for (int index = 0; index < count; ++index) {
@@ -92,17 +93,20 @@ void FxBurst::Launch(ImVec2 origin, int count, float direction, float spread, fl
         const float speed = minSpeed + (maxSpeed - minSpeed) * unit(random);
         piece.position = origin;
         piece.velocity = ImVec2(std::cos(angle) * speed, std::sin(angle) * speed);
-        // Every fourth piece is a dot, so the burst reads as sparkle, not sticks.
-        piece.length = index % 4 == 3 ? 0.0f : 6.0f + 6.0f * unit(random);
+        piece.length = 6.0f + 6.0f * unit(random);
         piece.thickness = 2.4f + 1.8f * unit(random);
         piece.angle = unit(random) * 6.2832f;
         piece.spin = (unit(random) * 2.0f - 1.0f) * 9.0f;
         piece.flip = 3.0f + 6.0f * unit(random);
+        piece.delay = delay;
+        // Every fourth stick is a dot, so a plain burst reads as sparkle.
+        piece.shape = shape == FxShape::Stick && index % 4 == 3 ? FxShape::Dot : shape;
         piece.color = colors[static_cast<std::size_t>(index) % colors.size()];
         pieces.push_back(piece);
     }
     start = startTime;
     seconds = duration;
+    gravity = weight;
 }
 
 bool FxBurst::Visible(double now) const {
@@ -114,28 +118,130 @@ bool FxBurst::Visible(double now) const {
 void FxBurst::Draw(ImDrawList* draw, double now) const {
     if (!Visible(now)) return;
     const float elapsed = static_cast<float>(now - start);
-    const float life = elapsed / seconds;
     // Air drag: a piece quickly loses the speed it was thrown with and then
-    // falls at a steady speed, which is what makes confetti hang.
+    // moves at a steady speed, which is what makes confetti hang.
     constexpr float drag = 2.4f;
-    constexpr float gravity = 560.0f;
-    const float travel = (1.0f - std::exp(-drag * elapsed)) / drag;
-    const float fall = gravity * (elapsed - travel) / drag;
-    const float fade = Clamp01(elapsed / 0.05f) * (1.0f - EaseInOutCubic(Clamp01((life - 0.5f) / 0.5f)));
     for (const FxPiece& piece : pieces) {
+        const float time = elapsed - piece.delay;
+        if (time < 0.0f) continue;
+        const float life = time / std::max(0.01f, seconds - piece.delay);
+        if (life >= 1.0f) continue;
+        const float travel = (1.0f - std::exp(-drag * time)) / drag;
+        const float drift = gravity * (time - travel) / drag;
         const ImVec2 position(piece.position.x + piece.velocity.x * travel,
-            piece.position.y + piece.velocity.y * travel + fall);
+            piece.position.y + piece.velocity.y * travel + drift);
+        const float fade = Clamp01(time / 0.05f) * (1.0f - EaseInOutCubic(Clamp01((life - 0.5f) / 0.5f)));
         const ImU32 color = Rgba(piece.color, fade);
-        if (piece.length <= 0.0f) {
+        const float angle = piece.angle + piece.spin * time;
+        // Turning edge-on makes a piece twinkle instead of spinning flat.
+        const float turn = 0.3f + 0.7f * std::fabs(std::cos(piece.flip * time));
+        switch (piece.shape) {
+        case FxShape::Dot:
             draw->AddCircleFilled(position, piece.thickness * 0.75f, color, 10);
-            continue;
+            break;
+        case FxShape::Ring:
+            draw->AddCircle(position, piece.length * 0.5f * turn, color, 14, 1.5f);
+            break;
+        case FxShape::Plus: {
+            const float half = piece.length * 0.6f * turn;
+            const float alongX = std::cos(angle) * half;
+            const float alongY = std::sin(angle) * half;
+            draw->AddLine(ImVec2(position.x - alongX, position.y - alongY),
+                ImVec2(position.x + alongX, position.y + alongY), color, piece.thickness * 0.7f);
+            draw->AddLine(ImVec2(position.x + alongY, position.y - alongX),
+                ImVec2(position.x - alongY, position.y + alongX), color, piece.thickness * 0.7f);
+            break;
         }
-        const float angle = piece.angle + piece.spin * elapsed;
-        const float half = 0.5f * piece.length * (0.3f + 0.7f * std::fabs(std::cos(piece.flip * elapsed)));
-        const float alongX = std::cos(angle) * half;
-        const float alongY = std::sin(angle) * half;
-        draw->AddLine(ImVec2(position.x - alongX, position.y - alongY),
-            ImVec2(position.x + alongX, position.y + alongY), color, piece.thickness);
+        case FxShape::Star:
+            // Two thin diamonds crossing: a four-pointed sparkle.
+            for (int arm = 0; arm < 2; ++arm) {
+                const float armAngle = angle + arm * 1.5708f;
+                const float alongX = std::cos(armAngle);
+                const float alongY = std::sin(armAngle);
+                const float half = piece.length * turn;
+                const float waist = half * 0.24f;
+                const ImVec2 points[4] = {
+                    ImVec2(position.x + alongX * half, position.y + alongY * half),
+                    ImVec2(position.x - alongY * waist, position.y + alongX * waist),
+                    ImVec2(position.x - alongX * half, position.y - alongY * half),
+                    ImVec2(position.x + alongY * waist, position.y - alongX * waist),
+                };
+                draw->AddConvexPolyFilled(points, 4, color);
+            }
+            break;
+        default: {
+            const float half = 0.5f * piece.length * turn;
+            const float alongX = std::cos(angle) * half;
+            const float alongY = std::sin(angle) * half;
+            draw->AddLine(ImVec2(position.x - alongX, position.y - alongY),
+                ImVec2(position.x + alongX, position.y + alongY), color, piece.thickness);
+            break;
+        }
+        }
+    }
+}
+
+void FxRing::Launch(ImVec2 center, double startTime, float duration, float from, float to, float width,
+    const ImVec4& tint) {
+    origin = center;
+    start = startTime;
+    seconds = duration;
+    fromRadius = from;
+    toRadius = to;
+    thickness = width;
+    color = tint;
+}
+
+bool FxRing::Visible(double now) const {
+    const double elapsed = now - start;
+    return elapsed >= 0.0 && elapsed <= seconds;
+}
+
+void FxRing::Draw(ImDrawList* draw, double now) const {
+    if (!Visible(now)) return;
+    const float t = Clamp01(static_cast<float>(now - start) / seconds);
+    const float radius = fromRadius + (toRadius - fromRadius) * EaseOutCubic(t);
+    const float alpha = 1.0f - EaseInOutCubic(t);
+    draw->AddCircle(origin, radius, Rgba(color, alpha), 48, std::max(1.0f, thickness * (1.0f - 0.5f * t)));
+}
+
+void FxSweep::Launch(ImVec2 begin, ImVec2 end, double startTime, float duration, float lengthPixels,
+    float width, const ImVec4& tint) {
+    from = begin;
+    to = end;
+    start = startTime;
+    seconds = duration;
+    length = lengthPixels;
+    thickness = width;
+    color = tint;
+}
+
+bool FxSweep::Visible(double now) const {
+    const double elapsed = now - start;
+    return elapsed >= 0.0 && elapsed <= seconds;
+}
+
+void FxSweep::Draw(ImDrawList* draw, double now) const {
+    if (!Visible(now)) return;
+    const float dx = to.x - from.x;
+    const float dy = to.y - from.y;
+    const float span = std::sqrt(dx * dx + dy * dy);
+    if (span <= 0.0f) return;
+    const ImVec2 unit(dx / span, dy / span);
+    const float t = Clamp01(static_cast<float>(now - start) / seconds);
+    // The head runs a little past the end, so the streak leaves the line.
+    const float run = (span + length) * EaseInOutCubic(t);
+    const float head = std::min(span, run);
+    const float tail = std::max(0.0f, run - length);
+    if (head <= tail) return;
+    const float fade = 1.0f - EaseInCubic(t);
+    constexpr int steps = 6;
+    for (int index = 0; index < steps; ++index) {
+        const float a = tail + (head - tail) * (static_cast<float>(index) / steps);
+        const float b = tail + (head - tail) * (static_cast<float>(index + 1) / steps);
+        const float alpha = (index + 1) / static_cast<float>(steps) * fade;
+        draw->AddLine(ImVec2(from.x + unit.x * a, from.y + unit.y * a),
+            ImVec2(from.x + unit.x * b, from.y + unit.y * b), Rgba(color, alpha), thickness);
     }
 }
 

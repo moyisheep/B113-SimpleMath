@@ -452,6 +452,10 @@ void App::SwitchAccount(long long id) {
     banner_.Clear();
     bannerSub_.Clear();
     burst_.Clear();
+    sparks_.Clear();
+    rings_.clear();
+    sweep_.Clear();
+    egg_.Clear();
     ClearAnswer();
     focusAnswer_ = true;
     LoadAccount();
@@ -712,19 +716,81 @@ void App::Render() {
     ImGui::End();
 }
 
-// Confetti thrown up and outwards from both ends of a line of text. The seed
-// makes each burst repeatable: the same level always looks the same.
-void App::Celebrate(const ImVec2& anchor, int count, float speed, float seconds, unsigned int seed) {
+// Pieces thrown from one point. The seed makes each effect repeatable: the
+// same level or streak always looks the same.
+void App::Throw(FxBurst& burst, const ImVec2& origin, int count, float direction, float spread,
+    float minSpeed, float maxSpeed, float seconds, unsigned int seed, FxShape shape, float gravity,
+    float delay) {
     std::mt19937 random(seed);
     const std::vector<ImVec4> colors = { palette_.gold, palette_.accent,
         Mix(palette_.gold, palette_.accent, 0.5f), palette_.correct };
+    burst.Launch(origin, count, direction, spread, minSpeed, maxSpeed, colors, random, now_, seconds,
+        shape, gravity, delay);
+}
+
+// Confetti thrown up and outwards from both ends of a line of text.
+void App::Celebrate(const ImVec2& anchor, int count, float speed, float seconds, unsigned int seed,
+    FxShape shape, float delay) {
     const float side = 64.0f * uiScale_;
     const int half = std::max(1, count / 2);
     burst_.Clear();
-    burst_.Launch(ImVec2(anchor.x - side, anchor.y), half, -2.36f, 1.2f, speed * 0.45f, speed,
-        colors, random, now_, seconds);
-    burst_.Launch(ImVec2(anchor.x + side, anchor.y), half, -0.79f, 1.2f, speed * 0.45f, speed,
-        colors, random, now_, seconds);
+    Throw(burst_, ImVec2(anchor.x - side, anchor.y), half, -2.36f, 1.2f, speed * 0.45f, speed,
+        seconds, seed, shape, 560.0f, delay);
+    Throw(burst_, ImVec2(anchor.x + side, anchor.y), half, -0.79f, 1.2f, speed * 0.45f, speed,
+        seconds, seed + 1u, shape, 560.0f, delay);
+}
+
+// A ring that widens and fades. Only a few are ever alive at once.
+void App::Ripple(const ImVec2& origin, double startTime, float seconds, float fromRadius, float toRadius,
+    float width, const ImVec4& color) {
+    rings_.erase(std::remove_if(rings_.begin(), rings_.end(), [this](const FxRing& ring) {
+        return now_ - ring.start > ring.seconds;
+    }), rings_.end());
+    if (rings_.size() >= 12) rings_.erase(rings_.begin());
+    FxRing ring;
+    ring.Launch(origin, startTime, seconds, fromRadius, toRadius, width, color);
+    rings_.push_back(ring);
+}
+
+// The small effect that follows a right answer. Six kinds take turns, so no
+// two answers in a row look the same, and every sixth one rests.
+void App::AnswerEffect(int answered, unsigned int seed) {
+    const float s = uiScale_;
+    const ImVec2 bottom((slotMin_.x + slotMax_.x) * 0.5f, slotMax_.y);
+    const ImVec2 center((slotMin_.x + slotMax_.x) * 0.5f, (slotMin_.y + slotMax_.y) * 0.5f);
+    const float halfHeight = (slotMax_.y - slotMin_.y) * 0.5f;
+    sparks_.Clear();
+    switch (answered % 6) {
+    case 0: // dots drifting up from under the box
+        Throw(sparks_, bottom, 12, -1.5708f, 2.2f, 90.0f * s, 230.0f * s, 0.9f, seed, FxShape::Dot, -90.0f, 0.0f);
+        break;
+    case 1: // one ring
+        Ripple(center, now_, 0.55f, halfHeight * 0.6f, halfHeight + 44.0f * s, 2.0f * s, palette_.correct);
+        break;
+    case 2: // two rings, the second a beat later
+        Ripple(center, now_, 0.55f, halfHeight * 0.6f, halfHeight + 34.0f * s, 2.0f * s, palette_.correct);
+        Ripple(center, now_ + 0.13, 0.6f, halfHeight * 0.6f, halfHeight + 58.0f * s, 1.5f * s, palette_.accent);
+        break;
+    case 3: // a streak of light under the box
+        sweep_.Launch(ImVec2(slotMin_.x, slotMax_.y + 3.0f * s), ImVec2(slotMax_.x, slotMax_.y + 3.0f * s),
+            now_, 0.55f, 70.0f * s, 2.0f * s, palette_.correct);
+        break;
+    case 4: // plus signs from the two lower corners
+        Throw(sparks_, ImVec2(slotMin_.x, slotMax_.y), 5, -1.9f, 0.9f, 80.0f * s, 200.0f * s, 0.9f, seed,
+            FxShape::Plus, -110.0f, 0.0f);
+        Throw(sparks_, ImVec2(slotMax_.x, slotMax_.y), 5, -1.24f, 0.9f, 80.0f * s, 200.0f * s, 0.9f, seed + 7u,
+            FxShape::Plus, -110.0f, 0.0f);
+        break;
+    default: // a rest
+        break;
+    }
+}
+
+// A hidden remark under the feedback line. One at a time, and not too often.
+void App::ShowEgg(const std::string& text, const ImVec4& color) {
+    egg_.Show({ { text, fonts_.body, fonts_.body->FontSize, color } }, now_, 0.25f, 2.2f, 0.4f,
+        8.0f * uiScale_, 0.02f, false);
+    eggUntil_ = now_ + 15.0;
 }
 
 // Shortens `text` to fit `maxWidth`, ending with "..." when it had to be cut.
@@ -812,6 +878,16 @@ void App::RenderHeader(const Layout& layout) {
         Rgba(palette_.accent), 3.0f * s);
     if (showBrand) {
         DrawText(draw, fonts_.heading, headingSize, ImVec2(markRight, brandTop), Rgba(palette_.ink), Text(T_Brand));
+    }
+    // The brand keeps a secret: five quick clicks say hello.
+    ImGui::SetCursorScreenPos(ImVec2(x - 4.0f * s, brandTop - 2.0f * s));
+    if (ImGui::InvisibleButton("##brand", ImVec2((showBrand ? brandWidth : 10.0f * s) + 8.0f * s, 26.0f * s))) {
+        logoClicks_ = now_ - logoClickAt_ < 1.5 ? logoClicks_ + 1 : 1;
+        logoClickAt_ = now_;
+        if (logoClicks_ >= 5) {
+            logoClicks_ = 0;
+            ShowToast(Text(T_EggHello), 3.5);
+        }
     }
 
     // The level swells in gold for a moment after a level up.
@@ -1823,8 +1899,12 @@ void App::RenderPractice(const Layout& layout) {
         praise_.Draw(draw, now_, centerX, praiseY);
     }
     burst_.Draw(draw, now_);
+    sparks_.Draw(draw, now_);
+    for (const FxRing& ring : rings_) ring.Draw(draw, now_);
+    sweep_.Draw(draw, now_);
 
     const float feedbackY = slotMax.y + 34.0f * s;
+    egg_.Draw(draw, now_, centerX, feedbackY + bodyLine + 4.0f * s);
     if (feedback_.Visible(now_)) {
         feedback_.Draw(draw, now_, centerX, feedbackY);
     } else {
@@ -2016,6 +2096,10 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
             ignoreDigitFrames_ = 2;
         }
         ClearAnswer();
+        // A small effect around the answer box; a retry earns none.
+        if (attempt.firstTry) {
+            AnswerEffect(session_.answered(), static_cast<unsigned int>(session_.answered()) * 2654435761u);
+        }
 
         char number[32];
         std::snprintf(number, sizeof(number), "+%d", lastResult_.xpGained);
@@ -2031,19 +2115,47 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
         feedback_.Show(std::move(line), now_, 0.16f, 0.5f, 0.25f, 10.0f * s, 0.03f, false);
 
         const int streak = session_.streak();
+        const unsigned int streakSeed = static_cast<unsigned int>(streak) * 2654435761u;
         const int nextDifficulty = session_.currentQuestion().difficulty;
         std::vector<FxSegment> praise;
         char count[32];
         if (recordBefore > 0 && streak > recordBefore && streak >= 5) {
             std::snprintf(count, sizeof(count), Text(T_NewRecord), streak);
             praise.push_back({ count, fonts_.heading, headingSize, palette_.gold });
-            Celebrate(praiseAnchor_, 16, 420.0f * s, 1.2f, static_cast<unsigned int>(streak) * 2654435761u);
+            Celebrate(praiseAnchor_, 16, 420.0f * s, 1.2f, streakSeed, FxShape::Star);
         } else if (IsStreakMilestone(streak)) {
             std::snprintf(count, sizeof(count), "%d", streak);
             praise.push_back({ Text(T_StreakPrefix), fonts_.heading, headingSize, palette_.ink });
             praise.push_back({ count, fonts_.display, displaySize, palette_.accent });
             praise.push_back({ u8"  ", fonts_.heading, headingSize, palette_.accent });
             praise.push_back({ StreakWord(streak), fonts_.heading, headingSize, palette_.accent });
+            // Every milestone has its own way of celebrating.
+            if (streak == 5) {
+                sparks_.Clear();
+                Ripple(praiseAnchor_, now_, 0.6f, 10.0f * s, 56.0f * s, 2.0f * s, palette_.accent);
+                Throw(sparks_, praiseAnchor_, 12, -1.5708f, 2.6f, 100.0f * s, 240.0f * s, 0.9f, streakSeed,
+                    FxShape::Dot, -80.0f, 0.0f);
+            } else if (streak == 10) {
+                // A fountain from under the answer box.
+                sparks_.Clear();
+                Throw(sparks_, ImVec2((slotMin_.x + slotMax_.x) * 0.5f, slotMax_.y), 24, -1.5708f, 1.1f,
+                    300.0f * s, 620.0f * s, 1.2f, streakSeed, FxShape::Dot, 560.0f, 0.0f);
+            } else if (streak == 15) {
+                Celebrate(praiseAnchor_, 18, 420.0f * s, 1.2f, streakSeed, FxShape::Plus);
+            } else if (streak == 20) {
+                Celebrate(praiseAnchor_, 22, 460.0f * s, 1.3f, streakSeed, FxShape::Star);
+            } else if (streak == 30) {
+                // Three bursts, left, right and centre, one after another.
+                burst_.Clear();
+                for (int wave = 0; wave < 3; ++wave) {
+                    Throw(burst_, ImVec2(praiseAnchor_.x + (wave - 1) * 70.0f * s, praiseAnchor_.y), 12,
+                        -1.5708f, 1.3f, 220.0f * s, 480.0f * s, 1.3f + 0.24f, streakSeed + wave,
+                        FxShape::Stick, 560.0f, wave * 0.12f);
+                }
+            } else {
+                Celebrate(praiseAnchor_, 64, 760.0f * s, 2.0f, streakSeed);
+                Ripple(praiseAnchor_, now_, 0.8f, 12.0f * s, 100.0f * s, 1.6f * s, palette_.gold);
+            }
         } else if (session_.IsReplay()) {
             // A returning question needs no comment.
         } else if (nextDifficulty > difficultyBefore) {
@@ -2058,6 +2170,31 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
             praise.push_back({ Text(T_ArrowDown), fonts_.body, bodySize, palette_.muted });
         }
         if (!praise.empty()) praise_.Show(std::move(praise), now_, 0.2f, 1.0f, 0.3f, 8.0f * s, 0.0f, true);
+
+        // Hidden remarks for answers that mean something: one at a time, and
+        // not too often, so finding one stays a small surprise.
+        if (attempt.firstTry && now_ >= eggUntil_) {
+            std::string digits = swapAnswer_;
+            digits.erase(std::remove_if(digits.begin(), digits.end(), [](char character) {
+                return character == '.' || character == '-';
+            }), digits.end());
+            const std::ptrdiff_t half = static_cast<std::ptrdiff_t>(digits.size() / 2);
+            const bool palindrome = digits.size() >= 3
+                && std::equal(digits.begin(), digits.begin() + half, digits.rbegin());
+            if (swapAnswer_ == "42") {
+                ShowEgg(Text(T_Egg42), palette_.gold);
+            } else if (swapAnswer_ == "3.14" || swapAnswer_ == "314") {
+                ShowEgg(Text(T_EggPi), palette_.accent);
+            } else if (palindrome) {
+                ShowEgg(Text(T_EggPalindrome), palette_.accent);
+            } else if (streak == 7) {
+                ShowEgg(Text(T_EggLucky), palette_.gold);
+            } else if (session_.answered() >= 10 && difficultyBefore >= 3 && elapsed < 1.2) {
+                char quick[64];
+                std::snprintf(quick, sizeof(quick), Text(T_EggFast), elapsed);
+                ShowEgg(quick, palette_.correct);
+            }
+        }
 
         if (levelAfter > levelBefore) {
             char levelText[32];
@@ -2101,8 +2238,31 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
             // A level that brings a title or a colour, or ends a five, is a
             // bigger occasion than an ordinary one.
             const bool special = milestone || newTitle || accent >= 0;
-            Celebrate(bannerAnchor_, special ? 64 : 36, (special ? 760.0f : 620.0f) * s,
-                special ? 2.2f : 1.7f, static_cast<unsigned int>(levelAfter) * 40503u + streak);
+            const unsigned int levelSeed = static_cast<unsigned int>(levelAfter) * 40503u + streak;
+            if (special) {
+                // Five small bursts one after another, and a ring of gold.
+                const float side = 64.0f * s;
+                burst_.Clear();
+                for (int wave = 0; wave < 5; ++wave) {
+                    const bool left = wave % 2 == 0;
+                    const float reach = side * (1.0f - wave * 0.18f);
+                    Throw(burst_, ImVec2(bannerAnchor_.x + (left ? -reach : reach), bannerAnchor_.y), 13,
+                        left ? -2.36f : -0.79f, 1.2f, 280.0f * s, 720.0f * s, 2.2f + 0.56f, levelSeed + wave,
+                        FxShape::Stick, 560.0f, wave * 0.14f);
+                }
+                Ripple(bannerAnchor_, now_ + 0.1, 0.9f, 20.0f * s, 120.0f * s, 1.6f * s, palette_.gold);
+            } else if (levelAfter % 3 == 0) {
+                Celebrate(bannerAnchor_, 36, 620.0f * s, 1.7f, levelSeed);
+            } else if (levelAfter % 3 == 1) {
+                // A fountain of dots from under the line.
+                burst_.Clear();
+                Throw(burst_, ImVec2(bannerAnchor_.x, bannerAnchor_.y + 18.0f * s), 40, -1.5708f, 1.5f,
+                    260.0f * s, 640.0f * s, 1.9f, levelSeed, FxShape::Dot, 520.0f, 0.0f);
+                Ripple(bannerAnchor_, now_, 0.8f, 16.0f * s, 90.0f * s, 1.6f * s, palette_.accent);
+            } else {
+                Celebrate(bannerAnchor_, 36, 640.0f * s, 1.8f, levelSeed, FxShape::Star);
+                Ripple(bannerAnchor_, now_, 0.8f, 16.0f * s, 90.0f * s, 1.6f * s, palette_.gold);
+            }
             // The bar starts full and gold, then drains to where the new level
             // begins.
             xpFractionShown_ = 1.0f;
@@ -2397,6 +2557,10 @@ void App::SetLanguage(Language language) {
     banner_.Clear();
     bannerSub_.Clear();
     burst_.Clear();
+    sparks_.Clear();
+    rings_.clear();
+    sweep_.Clear();
+    egg_.Clear();
     toast_.clear();
 }
 

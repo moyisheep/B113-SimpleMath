@@ -117,7 +117,21 @@ private:
     int FilterInput(ImGuiInputTextCallbackData* data);
 
     // Confetti from both ends of a line of text.
-    void Celebrate(const ImVec2& anchor, int count, float speed, float seconds, unsigned int seed);
+    void Celebrate(const ImVec2& anchor, int count, float speed, float seconds, unsigned int seed,
+        FxShape shape = FxShape::Stick, float delay = 0.0f);
+    // Pieces thrown from one point into `burst`. Nothing is cleared, so
+    // several calls with different delays build one effect of several waves.
+    void Throw(FxBurst& burst, const ImVec2& origin, int count, float direction, float spread,
+        float minSpeed, float maxSpeed, float seconds, unsigned int seed, FxShape shape = FxShape::Stick,
+        float gravity = 560.0f, float delay = 0.0f);
+    // A ring that widens and fades.
+    void Ripple(const ImVec2& origin, double startTime, float seconds, float fromRadius, float toRadius,
+        float width, const ImVec4& color);
+    // The small effect that follows a right answer: the kinds take turns, so
+    // no two answers in a row look the same.
+    void AnswerEffect(int answered, unsigned int seed);
+    // A hidden remark under the feedback line, at most one every few seconds.
+    void ShowEgg(const std::string& text, const ImVec4& color);
     void RenderHeader(const Layout& layout);
     void RenderPractice(const Layout& layout);
     // The training settings as a card over the stage: opened from the label
@@ -279,7 +293,16 @@ private:
     FxLine praise_;
     FxLine banner_;
     FxLine bannerSub_;
+    FxLine egg_;
     FxBurst burst_;
+    FxBurst sparks_; // the small effects around the answer box
+    std::vector<FxRing> rings_;
+    FxSweep sweep_;
+    // No second hidden remark before this time, and the clicks on the brand
+    // mark that are looking for its secret.
+    double eggUntil_ = 0.0;
+    int logoClicks_ = 0;
+    double logoClickAt_ = -10.0;
     // Where the level-up line and the praise line were last laid out, so a
     // burst can start from them.
     ImVec2 bannerAnchor_{0.0f, 0.0f};
