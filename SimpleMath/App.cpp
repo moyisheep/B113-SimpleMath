@@ -237,14 +237,17 @@ int MaskOfTopics(Subject subject, const std::vector<int>& topics) {
     return mask;
 }
 
-// How many topics a subject offers to choose from.
-int TopicChoiceCount(Subject subject) {
-    if (subject == Subject::Arithmetic) return kOperationCount - 1;
-    return subject == Subject::Mixed ? 0 : TopicsInSubject(subject);
-}
-
 std::string TopicSettingKey(Subject subject) {
     return subject == Subject::Arithmetic ? "ops" : "topics." + std::to_string(static_cast<int>(subject));
+}
+
+// Lower-case copy, for searching.
+std::string Lowered(const std::string& text) {
+    std::string result = text;
+    for (char& character : result) {
+        if (character >= 'A' && character <= 'Z') character = static_cast<char>(character - 'A' + 'a');
+    }
+    return result;
 }
 
 } // namespace
@@ -339,22 +342,92 @@ bool App::Initialize(SDL_Window* window, const std::string& databasePath, float 
     return true;
 }
 
-// The topics a subject had chosen. Every subject remembers its own.
-std::vector<int> App::LoadTopics(Subject subject) {
-    if (subject == Subject::Mixed) return {};
-    const int stored = database_.GetProfileSetting(TopicSettingKey(subject), -1);
-    if (stored >= 0) return TopicsOfMask(subject, stored);
-    // An earlier version kept a single topic.
+// What the account had chosen. The topics are kept one mask per subject, so
+// a pick can span subjects; an empty pick means everything is practised.
+void App::LoadPick() {
+    configuration_.topics.clear();
+    configuration_.subjectMask = 0;
+    configuration_.subject = Subject::Mixed;
+    const auto add = [this](Subject subject, const std::vector<int>& ids) {
+        configuration_.topics.insert(configuration_.topics.end(), ids.begin(), ids.end());
+    };
+    if (database_.GetProfileSetting("pick.v", -1) >= 0) {
+        for (int index = 1; index <= kSubjectCount; ++index) {
+            const Subject subject = static_cast<Subject>(index);
+            add(subject, TopicsOfMask(subject, database_.GetProfileSetting("pick." + std::to_string(index), 0)));
+        }
+        return;
+    }
+    // Earlier versions chose a pool of subjects and, for one subject on its
+    // own, the topics it had picked; the oldest chose one operation.
+    const bool hasPool = database_.GetProfileSetting("subjects", -1) >= 0;
+    const bool hasSubject = !hasPool && database_.GetProfileSetting("subject", -1) >= 0;
+    if (!hasPool && !hasSubject) {
+        const int operation = std::clamp(database_.GetProfileSetting("operation", 0), 0, kOperationCount);
+        if (operation >= 1) configuration_.topics = { operation };
+        return;
+    }
+    int mask = 0;
+    if (hasPool) {
+        mask = database_.GetProfileSetting("subjects", 0);
+    } else {
+        const int subject = std::clamp(database_.GetProfileSetting("subject", 0), 0, kSubjectCount);
+        mask = subject >= 1 ? 1 << subject : 0;
+    }
+    // A single topic, which versions before the pool kept next to the subject.
     const int single = database_.GetProfileSetting("topic", 0);
-    const bool exists = (single >= 1 && single <= kOperationCount) || FindTopic(single) != nullptr;
-    if (exists && TopicSubject(single) == subject) return { single };
-    return {};
+    const bool hasSingle = single >= 1 && single <= kOperationCount;
+    if (mask == 0) {
+        // Mixed practice next to an operation meant that operation on its own.
+        if (hasSubject && hasSingle) configuration_.topics = { single };
+        return;
+    }
+    for (int index = 1; index <= kSubjectCount; ++index) {
+        if ((mask & (1 << index)) == 0) continue;
+        const Subject subject = static_cast<Subject>(index);
+        const int stored = database_.GetProfileSetting(TopicSettingKey(subject), -1);
+        std::vector<int> ids = stored >= 0 ? TopicsOfMask(subject, stored) : std::vector<int>{};
+        const bool singleHere = (hasSingle || FindTopic(single) != nullptr) && TopicSubject(single) == subject;
+        if (stored < 0 && singleHere) ids = { single };
+        // No topic picked meant the whole subject.
+        add(subject, ids.empty() ? TopicsOf(subject) : ids);
+    }
 }
 
-void App::SaveTopics() {
-    if (configuration_.subject == Subject::Mixed) return;
-    database_.SetProfileSetting(TopicSettingKey(configuration_.subject),
-        MaskOfTopics(configuration_.subject, configuration_.topics));
+void App::SavePick() {
+    for (int index = 1; index <= kSubjectCount; ++index) {
+        const Subject subject = static_cast<Subject>(index);
+        database_.SetProfileSetting("pick." + std::to_string(index), MaskOfTopics(subject, configuration_.topics));
+    }
+    database_.SetProfileSetting("pick.v", 1);
+}
+
+std::vector<int> App::TopicsOf(Subject subject) {
+    if (subject == Subject::Arithmetic) {
+        std::vector<int> ids;
+        for (int operation = 1; operation <= kOperationCount; ++operation) {
+            if (SelectableOperation(operation)) ids.push_back(operation);
+        }
+        return ids;
+    }
+    std::vector<int> ids;
+    const int first = FirstTopicOf(subject);
+    for (int index = 0; first >= 0 && index < TopicsInSubject(subject); ++index) {
+        ids.push_back(Topic(first + index).id);
+    }
+    return ids;
+}
+
+bool App::IsPicked(int topic) const {
+    return Contains(configuration_.topics, topic);
+}
+
+int App::PickedInSubject(Subject subject) const {
+    int count = 0;
+    for (int id : configuration_.topics) {
+        if (TopicSubject(id) == subject) ++count;
+    }
+    return count;
 }
 
 void App::SaveDifficulty() {
@@ -372,33 +445,8 @@ bool App::LoadAccount() {
     todayBase_ = statistics_.todayAnswered;
     configuration_.mode = database_.GetProfileSetting("adaptive", 1) == 0
         ? TrainingMode::Fixed : TrainingMode::Continuous;
-    // Which subjects to practise. Versions before the pool stored one subject,
-    // or none at all for "mixed"; older ones still stored one operation.
-    const int storedMask = database_.GetProfileSetting("subjects", -1);
-    if (storedMask >= 0) {
-        configuration_.subjectMask = storedMask;
-        configuration_.subject = SubjectOfMask(storedMask);
-        configuration_.topics = LoadTopics(configuration_.subject);
-    } else if (database_.GetProfileSetting("subject", -1) >= 0) {
-        const int single = std::clamp(database_.GetProfileSetting("subject", 0), 0, kSubjectCount);
-        configuration_.subjectMask = single >= 1 ? 1 << single : 0;
-        configuration_.subject = SubjectOfMask(configuration_.subjectMask);
-        configuration_.topics = LoadTopics(configuration_.subject);
-        if (configuration_.subject == Subject::Mixed) {
-            // An earlier version kept one arithmetic operation next to "mixed".
-            const int operation = database_.GetProfileSetting("topic", 0);
-            if (operation >= 1 && operation <= kOperationCount) {
-                configuration_.subjectMask = 1 << static_cast<int>(Subject::Arithmetic);
-                configuration_.subject = Subject::Arithmetic;
-                configuration_.topics = { operation };
-            }
-        }
-    } else {
-        const int operation = std::clamp(database_.GetProfileSetting("operation", 0), 0, kOperationCount);
-        configuration_.subjectMask = operation >= 1 ? 1 << static_cast<int>(Subject::Arithmetic) : 0;
-        configuration_.subject = SubjectOfMask(configuration_.subjectMask);
-        configuration_.topics = operation >= 1 ? std::vector<int>{ operation } : std::vector<int>{};
-    }
+    // Which topics to practise; nothing picked means everything.
+    LoadPick();
     configuration_.terms = std::clamp(database_.GetProfileSetting("terms", 0), 0, kMaxTerms);
     configuration_.difficulty = std::clamp(database_.GetProfileSetting("difficulty", 1), 1, kMaxDifficulty);
     configuration_.digits = std::clamp(database_.GetProfileSetting("digits", 0), 0, kMaxDigits);
@@ -705,6 +753,8 @@ void App::Render() {
         RenderPractice(layout);
         RenderFooter(layout);
         if (trainingPanel_) RenderTrainingPanel();
+    } else if (page_ == Page::Library) {
+        RenderLibrary(layout);
     } else if (page_ == Page::Statistics) {
         RenderStatistics(layout);
     } else if (page_ == Page::History) {
@@ -834,18 +884,18 @@ void App::RenderHeader(const Layout& layout) {
         ImVec2(origin.x + ImGui::GetWindowWidth() * xpFractionShown_, top + barHeight), Rgba(fill));
 
     // Navigation. Read every frame: the language can change while the window is open.
-    const char* const labels[4] = {
-        Text(T_NavPractice), Text(T_NavStatistics), Text(T_NavHistory), Text(T_NavSettings)
+    const char* const labels[5] = {
+        Text(T_NavPractice), Text(T_NavLibrary), Text(T_NavStatistics), Text(T_NavHistory), Text(T_NavSettings)
     };
-    const Page pages[4] = { Page::Practice, Page::Statistics, Page::History, Page::Settings };
+    const Page pages[5] = { Page::Practice, Page::Library, Page::Statistics, Page::History, Page::Settings };
     const float headingSize = fonts_.heading->FontSize;
     const float bodySize = fonts_.body->FontSize;
     const float padding = 14.0f * s;
     const float tabHeight = 34.0f * s;
     const float spacing = 4.0f * s;
-    float widths[4];
+    float widths[5];
     float total = 0.0f;
-    for (int index = 0; index < 4; ++index) {
+    for (int index = 0; index < 5; ++index) {
         widths[index] = TextWidth(fonts_.body, bodySize, labels[index]) + padding * 2.0f;
         total += widths[index] + (index > 0 ? spacing : 0.0f);
     }
@@ -923,7 +973,7 @@ void App::RenderHeader(const Layout& layout) {
 
     float tabX = tabLeft;
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(padding, (tabHeight - bodySize) * 0.5f));
-    for (int index = 0; index < 4; ++index) {
+    for (int index = 0; index < 5; ++index) {
         const bool active = page_ == pages[index];
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette_.surfaceHover);
@@ -1136,12 +1186,298 @@ void App::CloseTrainingPanel() {
     trainingPanel_ = false;
 }
 
-// Everything about what is practised, as a card over the stage. It opens from
-// the label above the question and leaves on Escape, on a click outside, or as
-// soon as the next answer is typed, so nothing of it stays on screen while
-// practising and the question never moves. Changing anything brings a new
-// question at once. Drawn last, over everything else; the controls under it
-// are disabled while it is there.
+// Every topic of every subject, with one sample question each. Built once:
+// the samples are the same every time the library is opened.
+void App::BuildLibrary() {
+    if (!library_.empty()) return;
+    QuestionGenerator generator(20261214u);
+    for (int subjectIndex = 1; subjectIndex <= kSubjectCount; ++subjectIndex) {
+        const Subject subject = static_cast<Subject>(subjectIndex);
+        for (int id : TopicsOf(subject)) {
+            LibraryTopic topic;
+            topic.id = id;
+            topic.subject = subject;
+            if (subject == Subject::Arithmetic) {
+                topic.example = generator.Generate(static_cast<Operation>(id), 2).Expression();
+            } else {
+                const TopicInfo* info = FindTopic(id);
+                topic.titleId = info->title;
+                topic.minDifficulty = info->minDifficulty;
+                topic.example = generator.Generate(subject, id, std::max(info->minDifficulty, 2)).Expression();
+            }
+            library_.push_back(std::move(topic));
+        }
+    }
+}
+
+// What the pick says in a few words: everything, a few names, or a count.
+std::string App::PickSummary(float maxWidth) const {
+    char text[200];
+    if (configuration_.topics.empty()) {
+        std::snprintf(text, sizeof(text), Text(T_PickAll), kOperationCount - 1 + TopicCount());
+        return text;
+    }
+    if (configuration_.topics.size() > 3) {
+        std::snprintf(text, sizeof(text), Text(T_PickCount), static_cast<int>(configuration_.topics.size()));
+        return text;
+    }
+    std::string names;
+    for (std::size_t index = 0; index < configuration_.topics.size(); ++index) {
+        if (index > 0) names += Text(T_ListSeparator);
+        const int id = configuration_.topics[index];
+        names += TopicSubject(id) == Subject::Arithmetic
+            ? OperationName(static_cast<Operation>(id)) : TopicTitle(id);
+    }
+    return FitText(fonts_.body, fonts_.body->FontSize, names, maxWidth);
+}
+
+// The library: every topic of every subject as tiles to pick. Nothing picked
+// means everything is practised. One subject is shown at a time, chosen in
+// the rail, or all of them stacked; the search narrows what is shown.
+void App::RenderLibrary(const Layout& layout) {
+    BuildLibrary();
+    const ImVec2 origin = ImGui::GetWindowPos();
+    const float s = uiScale_;
+    const float bodySize = fonts_.body->FontSize;
+    const float bodyLine = bodySize * 1.36f;
+    const float captionSize = fonts_.caption->FontSize;
+    const float captionLine = captionSize * 1.36f;
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const float left = origin.x + layout.left;
+    const float right = left + layout.width;
+    const ImVec4 nothing(0.0f, 0.0f, 0.0f, 0.0f);
+
+    // A quiet button: plain text, a faint pill under the pointer.
+    const auto ghost = [&](const char* id, const char* label, float x, float top, float height,
+        const ImVec4& color, float size) {
+        const float width = TextWidth(fonts_.body, size, label) + 24.0f * s;
+        ImGui::SetCursorScreenPos(ImVec2(x, top));
+        ImGui::PushStyleColor(ImGuiCol_Button, nothing);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette_.surfaceHover);
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette_.accentSoft);
+        ImGui::PushStyleColor(ImGuiCol_Text, color);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12.0f * s, (height - size) * 0.5f));
+        ImGui::PushID(id);
+        const bool clicked = ImGui::Button(label, ImVec2(width, height));
+        ImGui::PopID();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor(4);
+        return clicked;
+    };
+
+    // Title, the way back to the question, and a line of small print.
+    ImGui::SetCursorScreenPos(ImVec2(left, origin.y + layout.top));
+    ImGui::PushFont(fonts_.heading);
+    ImGui::TextUnformatted(Text(T_LibraryTitle));
+    ImGui::PopFont();
+    {
+        const float width = TextWidth(fonts_.body, bodySize, Text(T_StartPractice)) + 24.0f * s;
+        if (ghost("##start", Text(T_StartPractice), right - width, origin.y + layout.top - 3.0f * s,
+            38.0f * s, palette_.accent, bodySize)) {
+            Navigate(Page::Practice);
+        }
+        // The one action on the page that is meant to be found: a thin outline.
+        const ImVec2 boxMin = ImGui::GetItemRectMin();
+        const ImVec2 boxMax = ImGui::GetItemRectMax();
+        draw->AddRect(boxMin, boxMax, Rgba(WithAlpha(palette_.accent, 0.55f)), 19.0f * s, ImDrawFlags_None, 1.0f);
+    }
+    ImGui::SetCursorScreenPos(ImVec2(left, ImGui::GetCursorScreenPos().y));
+    ImGui::TextDisabled("%s", Text(T_LibraryNote));
+
+    // Search at the left, what is picked at the right.
+    const float searchTop = ImGui::GetCursorScreenPos().y + 12.0f * s;
+    ImGui::SetCursorScreenPos(ImVec2(left, searchTop));
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, nothing);
+    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, nothing);
+    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, nothing);
+    ImGui::SetNextItemWidth(260.0f * s);
+    ImGui::InputTextWithHint("##search", Text(T_SearchTopics), librarySearch_, sizeof(librarySearch_));
+    const ImVec2 fieldMin = ImGui::GetItemRectMin();
+    const ImVec2 fieldMax = ImGui::GetItemRectMax();
+    ImGui::PopStyleColor(3);
+    draw->AddLine(ImVec2(fieldMin.x, fieldMax.y), ImVec2(fieldMax.x, fieldMax.y),
+        Rgba(ImGui::IsItemActive() ? palette_.accent : palette_.hairline), 1.0f);
+
+    const float resetWidth = TextWidth(fonts_.body, bodySize, Text(T_ResetPick)) + 24.0f * s;
+    const float summaryRight = configuration_.topics.empty() ? right : right - resetWidth - 2.0f * s;
+    const std::string summary = PickSummary(summaryRight - fieldMax.x - 20.0f * s);
+    DrawRight(draw, fonts_.body, bodySize, summaryRight,
+        searchTop + (fieldMax.y - fieldMin.y - bodyLine) * 0.5f, Rgba(palette_.inkSoft), summary.c_str());
+    if (!configuration_.topics.empty()
+        && ghost("##reset", Text(T_ResetPick), right - resetWidth, searchTop + 1.0f * s,
+            fieldMax.y - fieldMin.y - 2.0f * s, palette_.accent, bodySize)) {
+        SetPick({});
+    }
+
+    // The rail: which subject is shown, and how much of it is picked.
+    const float bodyTop = fieldMax.y + 22.0f * s;
+    const float railWidth = 150.0f * s;
+    const float railRow = 36.0f * s;
+    const std::string needle = Lowered(librarySearch_);
+    for (int index = 0; index <= kSubjectCount; ++index) {
+        const float top = bodyTop + index * railRow;
+        const bool active = librarySubject_ == index;
+        ImGui::SetCursorScreenPos(ImVec2(left, top));
+        ImGui::PushID(index);
+        const bool clicked = ImGui::InvisibleButton("##rail", ImVec2(railWidth, railRow));
+        const ImVec2 boxMin = ImGui::GetItemRectMin();
+        if (ImGui::IsItemHovered() && !active) {
+            draw->AddRectFilled(boxMin, ImVec2(boxMin.x + railWidth, boxMin.y + railRow),
+                Rgba(palette_.surfaceHover), 8.0f * s);
+        }
+        if (active) {
+            draw->AddRectFilled(ImVec2(boxMin.x, boxMin.y + 9.0f * s),
+                ImVec2(boxMin.x + 3.0f * s, boxMin.y + railRow - 9.0f * s), Rgba(palette_.accent), 1.5f * s);
+        }
+        const char* name = index == 0 ? Text(T_AllSubjectsRail) : SubjectName(static_cast<Subject>(index));
+        draw->AddText(fonts_.body, bodySize, ImVec2(boxMin.x + 14.0f * s, boxMin.y + (railRow - bodyLine) * 0.5f),
+            Rgba(active ? palette_.accent : palette_.inkSoft), name);
+        int total = 0;
+        int picked = 0;
+        for (const LibraryTopic& topic : library_) {
+            if (index != 0 && static_cast<int>(topic.subject) != index) continue;
+            ++total;
+            if (IsPicked(topic.id)) ++picked;
+        }
+        char count[32];
+        std::snprintf(count, sizeof(count), "%d/%d", picked, total);
+        DrawRight(draw, fonts_.caption, captionSize, boxMin.x + railWidth - 10.0f * s,
+            boxMin.y + (railRow - captionLine) * 0.5f, Rgba(palette_.muted), count);
+        if (clicked) librarySubject_ = index;
+        ImGui::PopID();
+    }
+
+    // The tiles, in the only scrollbar on the page.
+    const float gridLeft = left + railWidth + 30.0f * s;
+    ImGui::SetCursorScreenPos(ImVec2(gridLeft, bodyTop));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, nothing);
+    ImGui::BeginChild("LibraryGrid", ImVec2(right - gridLeft, ImGui::GetContentRegionAvail().y));
+    ImDrawList* grid = ImGui::GetWindowDrawList();
+    const ImVec2 gridOrigin = ImGui::GetWindowPos();
+    const float gridWidth = ImGui::GetContentRegionAvail().x;
+    const float gap = 10.0f * s;
+    const float tileHeight = 88.0f * s;
+    const float headerHeight = 40.0f * s;
+    const int columns = std::clamp(static_cast<int>((gridWidth + gap) / (200.0f * s)), 1, 4);
+    const float tileWidth = (gridWidth - gap * (columns - 1)) / columns;
+    float y = 0.0f;
+    bool any = false;
+    tileCenters_.clear();
+    libraryShown_ = 0;
+    for (int subjectIndex = 1; subjectIndex <= kSubjectCount; ++subjectIndex) {
+        if (librarySubject_ != 0 && librarySubject_ != subjectIndex) continue;
+        const Subject subject = static_cast<Subject>(subjectIndex);
+        std::vector<const LibraryTopic*> shown;
+        std::vector<int> ids;
+        for (const LibraryTopic& topic : library_) {
+            if (topic.subject != subject) continue;
+            ids.push_back(topic.id);
+            // The name is read every time, so it follows the language.
+            const std::string title = topic.subject == Subject::Arithmetic
+                ? OperationName(static_cast<Operation>(topic.id)) : Text(topic.titleId);
+            if (needle.empty() || Lowered(title).find(needle) != std::string::npos) {
+                shown.push_back(&topic);
+            }
+        }
+        if (shown.empty()) continue;
+        any = true;
+
+        // The subject, with the two things that can be done to all of it.
+        const float headerTop = gridOrigin.y + y;
+        grid->AddText(fonts_.body, bodySize, ImVec2(gridOrigin.x, headerTop + (headerHeight - bodyLine) * 0.5f),
+            Rgba(palette_.ink), SubjectName(subject));
+        const float clearWidth = TextWidth(fonts_.caption, captionSize, Text(T_ClearAll)) + 24.0f * s;
+        const float selectWidth = TextWidth(fonts_.caption, captionSize, Text(T_SelectAll)) + 24.0f * s;
+        ImGui::PushID(subjectIndex);
+        if (ghost("##clear", Text(T_ClearAll), gridOrigin.x + gridWidth - clearWidth, headerTop + 4.0f * s,
+            headerHeight - 8.0f * s, palette_.muted, captionSize)) {
+            std::vector<int> kept;
+            for (int id : configuration_.topics) {
+                if (TopicSubject(id) != subject) kept.push_back(id);
+            }
+            SetPick(std::move(kept));
+        }
+        if (ghost("##select", Text(T_SelectAll), gridOrigin.x + gridWidth - clearWidth - selectWidth,
+            headerTop + 4.0f * s, headerHeight - 8.0f * s, palette_.muted, captionSize)) {
+            std::vector<int> merged = configuration_.topics;
+            merged.insert(merged.end(), ids.begin(), ids.end());
+            SetPick(std::move(merged));
+        }
+        selectAllCenter_ = ImVec2(gridOrigin.x + gridWidth - clearWidth - selectWidth * 0.5f,
+            headerTop + headerHeight * 0.5f);
+        clearCenter_ = ImVec2(gridOrigin.x + gridWidth - clearWidth * 0.5f, headerTop + headerHeight * 0.5f);
+        ImGui::PopID();
+        y += headerHeight;
+
+        for (std::size_t index = 0; index < shown.size(); ++index) {
+            const LibraryTopic& topic = *shown[index];
+            const float x = gridOrigin.x + static_cast<float>(index % columns) * (tileWidth + gap);
+            const float top = gridOrigin.y + y + static_cast<float>(index / columns) * (tileHeight + gap);
+            const bool picked = IsPicked(topic.id);
+            ImGui::SetCursorScreenPos(ImVec2(x, top));
+            ImGui::PushID(topic.id);
+            const bool clicked = ImGui::InvisibleButton("##tile", ImVec2(tileWidth, tileHeight));
+            const bool hovered = ImGui::IsItemHovered();
+            const ImVec2 boxMin = ImGui::GetItemRectMin();
+            const ImVec2 boxMax = ImGui::GetItemRectMax();
+            // A picked tile is an outline in the accent with a faint tint; an
+            // unpicked one is a hairline, so the page never fills with blocks.
+            if (picked || hovered) {
+                grid->AddRectFilled(boxMin, boxMax,
+                    Rgba(picked ? WithAlpha(palette_.accent, 0.09f) : palette_.surfaceHover), 10.0f * s);
+            }
+            grid->AddRect(boxMin, boxMax, Rgba(picked ? WithAlpha(palette_.accent, 0.7f) : palette_.hairline),
+                10.0f * s, ImDrawFlags_None, picked ? 1.5f * s : 1.0f);
+            const std::string name = topic.subject == Subject::Arithmetic
+                ? OperationName(static_cast<Operation>(topic.id)) : Text(topic.titleId);
+            const std::string title = FitText(fonts_.body, bodySize, name, tileWidth - 44.0f * s);
+            grid->AddText(fonts_.body, bodySize, ImVec2(boxMin.x + 14.0f * s, boxMin.y + 12.0f * s),
+                Rgba(picked ? palette_.accent : palette_.ink), title.c_str());
+            if (picked) {
+                const float markX = boxMax.x - 22.0f * s;
+                const float markY = boxMin.y + 20.0f * s;
+                grid->AddLine(ImVec2(markX - 5.0f * s, markY), ImVec2(markX - 1.5f * s, markY + 3.5f * s),
+                    Rgba(palette_.accent), 1.8f * s);
+                grid->AddLine(ImVec2(markX - 1.5f * s, markY + 3.5f * s), ImVec2(markX + 5.0f * s, markY - 4.0f * s),
+                    Rgba(palette_.accent), 1.8f * s);
+            }
+            const float sampleSize = 21.0f * s;
+            const std::string sample = FitText(fonts_.hero, sampleSize, topic.example, tileWidth - 28.0f * s);
+            grid->AddText(fonts_.hero, sampleSize, ImVec2(boxMin.x + 14.0f * s, boxMin.y + 14.0f * s + bodyLine),
+                Rgba(palette_.inkSoft), sample.c_str());
+            if (topic.minDifficulty > 1) {
+                char from[64];
+                std::snprintf(from, sizeof(from), Text(T_FromLevel), topic.minDifficulty);
+                grid->AddText(fonts_.caption, captionSize,
+                    ImVec2(boxMin.x + 14.0f * s, boxMax.y - 12.0f * s - captionLine), Rgba(palette_.muted), from);
+            }
+            if (clicked) TogglePick(topic.id);
+            tileCenters_.emplace_back(topic.id,
+                ImVec2((boxMin.x + boxMax.x) * 0.5f, (boxMin.y + boxMax.y) * 0.5f));
+            ++libraryShown_;
+            ImGui::PopID();
+        }
+        y += static_cast<float>((shown.size() + columns - 1) / columns) * (tileHeight + gap) + 14.0f * s;
+    }
+    if (!any) {
+        ImGui::SetCursorPos(ImVec2(0.0f, y + 8.0f * s));
+        ImGui::TextDisabled("%s", Text(T_NoMatch));
+        y += bodyLine + 16.0f * s;
+    }
+    ImGui::SetCursorPos(ImVec2(0.0f, y));
+    ImGui::Dummy(ImVec2(gridWidth, 1.0f));
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+}
+
+// Everything about how the questions are asked, as a card over the stage. It
+// opens from the label above the question and leaves on Escape, on a click
+// outside, or as soon as the next answer is typed, so nothing of it stays on
+// screen while practising and the question never moves. Changing anything
+// brings a new question at once. Drawn last, over everything else; the
+// controls under it are disabled while it is there.
 void App::RenderTrainingPanel() {
     const float s = uiScale_;
     const ImVec2 viewMin = ImGui::GetWindowPos();
@@ -1251,42 +1587,33 @@ void App::RenderTrainingPanel() {
         };
         const auto end = [&]() { y = flow.Bottom() + groupGap; };
 
-        // Which subjects. Several can be on at once: that is mixed practice.
-        begin(Text(T_Subject));
-        if (flow.Chip("subject", Text(T_AllTopics), configuration_.subjectMask == 0)) SetSubjectMask(0);
-        for (int index = 1; index <= kSubjectCount; ++index) {
-            const bool on = configuration_.subjectMask == 0 || (configuration_.subjectMask & (1 << index)) != 0;
-            if (flow.Chip("subject", SubjectName(static_cast<Subject>(index)), on)) ToggleSubject(index);
-        }
-        end();
-
-        // Which topics of the subject.
-        begin(Text(T_Topic));
-        if (configuration_.subject == Subject::Mixed) {
-            flow.Text(Text(T_MixedTopicsNote));
-            y = flow.start + flow.rows * lineHeight + (flow.rows - 1) * lineSpacing + groupGap;
-        } else {
-            if (flow.Chip("topic", Text(T_AllTopics), configuration_.topics.empty())) SetTopics({});
-            if (configuration_.subject == Subject::Arithmetic) {
-                for (int index = 1; index <= kOperationCount; ++index) {
-                    // Chains are made by the number of terms, not by a topic
-                    // of their own.
-                    if (index == static_cast<int>(Operation::Sequence)) continue;
-                    if (flow.Chip("topic", OperationName(static_cast<Operation>(index)),
-                        Contains(configuration_.topics, index))) {
-                        ToggleTopic(index);
-                    }
-                }
-            } else {
-                const int first = FirstTopicOf(configuration_.subject);
-                for (int index = 0; index < TopicsInSubject(configuration_.subject); ++index) {
-                    const TopicInfo& info = Topic(first + index);
-                    if (flow.Chip("topic", Text(info.title), Contains(configuration_.topics, info.id))) {
-                        ToggleTopic(info.id);
-                    }
+        // What is practised is picked in the library. The card says what the
+        // pick is and leads there.
+        {
+            const float height = 34.0f * s;
+            const float changeWidth = TextWidth(fonts_.body, bodySize, Text(T_ChangeLibrary)) + 24.0f * s;
+            place(labelColumn, y + (height - lineHeight) * 0.5f);
+            if (!measure) {
+                const std::string summary = PickSummary(inner - labelColumn - changeWidth - 14.0f * s);
+                ImGui::TextUnformatted(summary.c_str());
+                ImGui::SetCursorPos(ImVec2(padX + inner - changeWidth, y));
+                const ImVec4 nothing(0.0f, 0.0f, 0.0f, 0.0f);
+                ImGui::PushStyleColor(ImGuiCol_Button, nothing);
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette_.surfaceHover);
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette_.accentSoft);
+                ImGui::PushStyleColor(ImGuiCol_Text, palette_.accent);
+                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12.0f * s, (height - bodySize) * 0.5f));
+                const bool changeClicked = ImGui::Button(Text(T_ChangeLibrary), ImVec2(changeWidth, height));
+                ImGui::PopStyleVar();
+                ImGui::PopStyleColor(4);
+                if (changeClicked) {
+                    CloseTrainingPanel();
+                    Navigate(Page::Library);
                 }
             }
-            end();
+            place(0.0f, y + (height - lineHeight) * 0.5f);
+            if (!measure) ImGui::TextDisabled("%s", Text(T_TrainingLibrary));
+            y += height + groupGap;
         }
 
         // A label, a switch between "smart" and a fixed value, a thin track
@@ -1364,18 +1691,17 @@ void App::RenderTrainingPanel() {
         }
         if (digits.released) settle();
 
-        // How many operands a question has. Only arithmetic has chains.
-        if (configuration_.subject == Subject::Arithmetic || configuration_.subject == Subject::Mixed) {
-            const SliderRow terms = sliderRow(Text(T_Terms), "terms", Text(T_Auto), configuration_.terms == 0,
-                configuration_.terms, 0, kMaxTerms);
-            if (terms.switchClicked) {
-                SetTerms(0);
-            } else if (terms.moved) {
-                SetTerms(terms.value, false);
-                sliderMoved_ = 3;
-            }
-            if (terms.released) settle();
+        // How many operands a question has. Only arithmetic has chains; the
+        // setting is kept whatever is picked.
+        const SliderRow terms = sliderRow(Text(T_Terms), "terms", Text(T_Auto), configuration_.terms == 0,
+            configuration_.terms, 0, kMaxTerms);
+        if (terms.switchClicked) {
+            SetTerms(0);
+        } else if (terms.moved) {
+            SetTerms(terms.value, false);
+            sliderMoved_ = 3;
         }
+        if (terms.released) settle();
         rule(y + sectionGap * 0.5f);
         y += sectionGap;
 
@@ -1393,16 +1719,19 @@ void App::RenderTrainingPanel() {
     };
 
     float contentBottom = content(true);
-    // Measured at the roomy rhythm, and again with the tight one where the
-    // window is too short for it.
-    const float maxHeight = viewSize.y - 48.0f * s;
+    // The card lives on the stage, between the header and the footer. Measured
+    // at the roomy rhythm, and again with the tight one where the stage is too
+    // short for it.
+    const float stageTop = viewMin.y + kHeaderHeight * s;
+    const float stageBottom = viewMin.y + viewSize.y - kFooterHeight * s;
+    const float maxHeight = stageBottom - stageTop - 32.0f * s;
     if (contentBottom + padY > maxHeight) {
         setRhythm(true);
         contentBottom = content(true);
     }
     const float cardHeight = std::min(contentBottom + padY, maxHeight);
     const ImVec2 cardMin(viewMin.x + (viewSize.x - cardWidth) * 0.5f,
-        viewMin.y + (viewSize.y - cardHeight) * 0.5f + (1.0f - appear) * 12.0f * s);
+        stageTop + (stageBottom - stageTop - cardHeight) * 0.5f + (1.0f - appear) * 12.0f * s);
     const ImVec2 cardMax(cardMin.x + cardWidth, cardMin.y + cardHeight);
     trainingCardMin_ = cardMin;
     trainingCardMax_ = cardMax;
@@ -1467,6 +1796,20 @@ void App::RenderSettingsAccount(Panel& panel) {
             Rgba(ImGui::IsItemActive() ? palette_.accent : palette_.hairline), 1.0f);
         return entered;
     };
+    // The buttons of the name rows line up in one column, to the right of the
+    // fields they go with, and level with them.
+    const float actionLeft = panel.left + panel.padX + 240.0f * s + 10.0f * s;
+    const ImVec4 nothing(0.0f, 0.0f, 0.0f, 0.0f);
+    const auto action = [&](const char* label, float x, float top, bool accent) {
+        ImGui::SetCursorPos(ImVec2(x, top));
+        ImGui::PushStyleColor(ImGuiCol_Button, nothing);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette_.surfaceHover);
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette_.accentSoft);
+        ImGui::PushStyleColor(ImGuiCol_Text, accent ? palette_.accent : palette_.inkSoft);
+        const bool clicked = ImGui::Button(label);
+        ImGui::PopStyleColor(4);
+        return clicked;
+    };
     if (renaming_) {
         if (focusName_) {
             ImGui::SetKeyboardFocusHere();
@@ -1474,21 +1817,22 @@ void App::RenderSettingsAccount(Panel& panel) {
         }
         ImGui::PushFont(fonts_.name);
         const bool entered = field("##rename", nullptr, nameBuffer_, sizeof(nameBuffer_));
-        ImGui::SameLine();
-        if (ImGui::Button(Text(T_Save)) || entered) RenameActiveAccount(nameBuffer_);
-        ImGui::SameLine();
-        if (ImGui::Button(Text(T_Cancel))) {
+        const float rowTop = ImGui::GetItemRectMin().y - ImGui::GetWindowPos().y;
+        if (action(Text(T_Save), actionLeft, rowTop, true) || entered) RenameActiveAccount(nameBuffer_);
+        const float saveWidth = ImGui::GetItemRectSize().x;
+        if (action(Text(T_Cancel), actionLeft + saveWidth + 4.0f * s, rowTop, false)) {
             renaming_ = false;
             renameMessage_.clear();
         }
         ImGui::PopFont();
     } else {
         const std::string& name = database_.ActiveProfileName();
+        const float rowTop = ImGui::GetCursorPosY();
         const ImVec2 position = ImGui::GetCursorScreenPos();
-        draw->AddText(fonts_.name, bodySize, position, Rgba(palette_.ink), name.c_str());
-        ImGui::Dummy(ImVec2(TextWidth(fonts_.name, bodySize, name.c_str()), bodySize * 1.36f));
-        ImGui::SameLine();
-        if (ImGui::Button(Text(T_Rename))) {
+        const std::string shown = FitText(fonts_.name, bodySize, name, 240.0f * s);
+        draw->AddText(fonts_.name, bodySize, position, Rgba(palette_.ink), shown.c_str());
+        ImGui::Dummy(ImVec2(TextWidth(fonts_.name, bodySize, shown.c_str()), bodySize * 1.36f));
+        if (action(Text(T_Rename), actionLeft, rowTop, false)) {
             std::snprintf(nameBuffer_, sizeof(nameBuffer_), "%s", name.c_str());
             renaming_ = true;
             focusName_ = true;
@@ -1602,8 +1946,8 @@ void App::RenderSettingsAccount(Panel& panel) {
     ImGui::PushFont(fonts_.name);
     const bool entered = field("##newAccount", Text(T_NewAccountHint), newAccountBuffer_, sizeof(newAccountBuffer_));
     newAccountCenter_ = center();
-    ImGui::SameLine();
-    if (ImGui::Button(Text(T_Create)) || entered) CreateAccount(newAccountBuffer_);
+    const float newRowTop = ImGui::GetItemRectMin().y - ImGui::GetWindowPos().y;
+    if (action(Text(T_Create), actionLeft, newRowTop, false) || entered) CreateAccount(newAccountBuffer_);
     ImGui::PopFont();
     if (!newAccountMessage_.empty()) {
         ImGui::SetCursorPosX(panel.left + panel.padX);
@@ -1818,7 +2162,7 @@ void App::RenderPractice(const Layout& layout) {
     const float contextTop = heroTop - 14.0f * s - bodyLine + lift;
     const float headingSize = fonts_.heading->FontSize;
     const float stageTop = origin.y + layout.top;
-    const float bannerY = std::max(contextTop - 58.0f * s - headingSize * 0.62f, stageTop + 20.0f * s);
+    const float bannerY = std::max(contextTop - 58.0f * s - headingSize * 0.62f, stageTop + 48.0f * s);
     const float praiseY = contextTop - 26.0f * s - headingSize * 0.62f;
     // In a short window the second line of a level up would touch the context
     // line: the context line steps back until the banner is gone.
@@ -1854,6 +2198,51 @@ void App::RenderPractice(const Layout& layout) {
         chevron, 1.5f * s);
     if (contextClicked) OpenTrainingPanel();
     trainingToggleCenter_ = ImVec2(centerX, contextTop + bodyLine * 0.5f);
+
+    // The quick row: the four rules, for the times when only one kind of sum
+    // is wanted, and the way back to everything. The library has the rest.
+    {
+        const float chipHeight = 28.0f * s;
+        const float chipGap = 6.0f * s;
+        const char* const labels[6] = { Text(T_AllTopics), "+", u8"−", u8"×", u8"÷", Text(T_QuickMore) };
+        const int operations[6] = { 0, 1, 2, 3, 4, -1 };
+        const float windowWidth = ImGui::GetWindowWidth();
+        ChipFlow quick;
+        quick.Begin(palette_, 0.0f, windowWidth, 0.0f, chipHeight, chipGap);
+        quick.measure = true;
+        for (int index = 0; index < 6; ++index) quick.Chip("quick", labels[index], false);
+        const float rowWidth = quick.x - quick.gap;
+        quick.measure = false;
+        quick.Begin(palette_, (windowWidth - rowWidth) * 0.5f, windowWidth, layout.top + 6.0f * s,
+            chipHeight, chipGap);
+        const bool everything = configuration_.topics.empty();
+        ImGui::BeginDisabled(trainingPanel_);
+        for (int index = 0; index < 6; ++index) {
+            const bool selected = index == 0 ? everything
+                : (operations[index] > 0 && !everything && IsPicked(operations[index]));
+            if (quick.Chip("quick", labels[index], selected)) {
+                if (index == 0) {
+                    SetPick({});
+                } else if (operations[index] > 0) {
+                    // From "everything", the first pick narrows to that rule.
+                    if (everything) {
+                        SetPick({ operations[index] });
+                    } else {
+                        TogglePick(operations[index]);
+                    }
+                } else {
+                    Navigate(Page::Library);
+                }
+            }
+            if (operations[index] > 0 && ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("%s", OperationName(static_cast<Operation>(operations[index])));
+            }
+            const ImVec2 boxMin = ImGui::GetItemRectMin();
+            const ImVec2 boxMax = ImGui::GetItemRectMax();
+            quickCenter_[index] = ImVec2((boxMin.x + boxMax.x) * 0.5f, (boxMin.y + boxMax.y) * 0.5f);
+        }
+        ImGui::EndDisabled();
+    }
 
     // Passing over a question that is not known: it comes back a few
     // questions later, and nothing is counted.
@@ -2369,6 +2758,10 @@ void App::Navigate(Page page) {
     page_ = page;
     if (page == Page::Practice) {
         focusAnswer_ = true;
+    } else if (page == Page::Library) {
+        // The account that opens the library from the practice page wants to
+        // pick a topic, not to type in the search box.
+        focusSearch_ = false;
     } else if (page == Page::Statistics) {
         RefreshStatistics();
     } else if (page == Page::History) {
@@ -2387,49 +2780,26 @@ void App::Navigate(Page page) {
 
 // What is practised. The question on the practice page is replaced at once,
 // so a change is seen without answering a question that is no longer wanted.
-void App::SetSubjectMask(int mask) {
-    const int all = (1 << (kSubjectCount + 1)) - 2;
-    mask &= all;
-    // Everything chosen is the same as "all".
-    if (mask == all) mask = 0;
-    if (mask == configuration_.subjectMask) return;
-    configuration_.subjectMask = mask;
-    configuration_.subject = SubjectOfMask(mask);
-    configuration_.topics = configuration_.subject == Subject::Mixed
-        ? std::vector<int>{} : LoadTopics(configuration_.subject);
-    database_.SetProfileSetting("subjects", mask);
-    ApplyQuestionChange();
-}
-
-void App::ToggleSubject(int subject) {
-    const int all = (1 << (kSubjectCount + 1)) - 2;
-    int mask = configuration_.subjectMask == 0 ? all : configuration_.subjectMask;
-    mask ^= 1 << subject;
-    // Nothing chosen is the same as everything.
-    if ((mask & all) == 0) mask = 0;
-    SetSubjectMask(mask);
-}
-
-void App::SetTopics(std::vector<int> topics) {
-    if (configuration_.subject == Subject::Mixed) return;
+void App::SetPick(std::vector<int> topics) {
     configuration_.topics = std::move(topics);
-    SaveTopics();
+    // Ids rise with their subject, so the pick reads in the order of the
+    // library, and a topic can only be in it once.
+    std::sort(configuration_.topics.begin(), configuration_.topics.end());
+    configuration_.topics.erase(std::unique(configuration_.topics.begin(), configuration_.topics.end()),
+        configuration_.topics.end());
+    SavePick();
     ApplyQuestionChange();
 }
 
-void App::ToggleTopic(int topic) {
-    if (configuration_.subject == Subject::Mixed) return;
-    std::vector<int>& topics = configuration_.topics;
+void App::TogglePick(int topic) {
+    std::vector<int> topics = configuration_.topics;
     const auto found = std::find(topics.begin(), topics.end(), topic);
     if (found != topics.end()) {
         topics.erase(found);
     } else {
         topics.push_back(topic);
-        // Everything chosen is the same as "all".
-        if (static_cast<int>(topics.size()) >= TopicChoiceCount(configuration_.subject)) topics.clear();
     }
-    SaveTopics();
-    ApplyQuestionChange();
+    SetPick(std::move(topics));
 }
 
 void App::SetTerms(int terms, bool persist) {
@@ -2446,7 +2816,9 @@ void App::SetTerms(int terms, bool persist) {
 // A new question in place of the one on screen, without counting anything:
 // what is practised has changed, and the old question would never be asked.
 void App::ApplyQuestionChange() {
-    session_.SetSubjects(configuration_.subjectMask);
+    // A pick may span subjects: the session draws from it as it is, and from
+    // every subject when it is empty.
+    session_.SetSubjects(0);
     session_.SetTopics(configuration_.topics);
     session_.Replace();
     questionElapsed_ = 0.0;
@@ -2459,11 +2831,8 @@ void App::ApplyQuestionChange() {
 }
 
 void App::SetOperation(Operation operation) {
-    if (configuration_.subject != Subject::Arithmetic) {
-        SetSubjectMask(1 << static_cast<int>(Subject::Arithmetic));
-    }
-    SetTopics(operation == Operation::Mixed
-        ? std::vector<int>{} : std::vector<int>{ static_cast<int>(operation) });
+    SetPick(operation == Operation::Mixed
+        ? TopicsOf(Subject::Arithmetic) : std::vector<int>{ static_cast<int>(operation) });
 }
 
 void App::SaveSkills() {

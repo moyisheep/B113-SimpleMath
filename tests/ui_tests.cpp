@@ -426,13 +426,13 @@ void RealInputChecks(Harness& h) {
     RealInput::Raise(h.window);
     h.Wait(0.3);
 
-    RealInput::MoveTo(h.window, app.TestNavCenter(1));
+    RealInput::MoveTo(h.window, app.TestNavCenter(2));
     h.Wait(0.2);
     RealInput::Button(MOUSEEVENTF_LEFTDOWN);
     h.Wait(0.12); // a human press lasts several frames
     RealInput::Button(MOUSEEVENTF_LEFTUP);
     h.Wait(0.3);
-    Check(app.TestPage() == 1, "real click: the statistics page must open");
+    Check(app.TestPage() == 2, "real click: the statistics page must open");
 
     RealInput::MoveTo(h.window, app.TestNavCenter(0));
     h.Wait(0.2);
@@ -700,9 +700,9 @@ void RunChecks(Harness& h) {
 
     Trace("settings");
     // Settings: a page of its own, reached from the header; Escape goes back.
-    h.Click(app.TestNavCenter(3));
+    h.Click(app.TestNavCenter(4));
     h.Frames(2);
-    Check(app.TestPage() == 3, "the settings button must open the settings page");
+    Check(app.TestPage() == 4, "the settings button must open the settings page");
     // ImGui reports duplicate identifiers when the mouse hovers the offending
     // control, so sweep the pointer across every tab of the page.
     {
@@ -741,16 +741,16 @@ void RunChecks(Harness& h) {
     h.Frames(2);
     Check(app.TestPage() == 0, "Escape must return to practice");
     Check(h.AnswerActive(), "leaving the settings must return focus to the answer field");
-    h.Click(app.TestNavCenter(3));
+    h.Click(app.TestNavCenter(4));
     h.Frames(2);
-    Check(app.TestPage() == 3, "the settings button must open the settings page again");
+    Check(app.TestPage() == 4, "the settings button must open the settings page again");
     h.Click(app.TestNavCenter(0));
     h.Frames(2);
     Check(app.TestPage() == 0, "clicking Practice must leave the settings");
     Check(h.AnswerActive(), "leaving the settings must return focus to the answer field");
     h.Click(app.TestAccountCenter());
     h.Frames(2);
-    Check(app.TestPage() == 3, "clicking the account name must open the accounts");
+    Check(app.TestPage() == 4, "clicking the account name must open the accounts");
     h.Click(app.TestNavCenter(0));
     h.Frames(2);
     Check(app.TestPage() == 0 && h.AnswerActive(), "Practice must come back with the field focused");
@@ -780,12 +780,12 @@ void RunChecks(Harness& h) {
 
     Trace("stats");
     // Statistics and history.
-    h.Click(app.TestNavCenter(1));
+    h.Click(app.TestNavCenter(2));
     h.Frames(3);
     Check(HasWindow("SimpleMathRoot/MainContent"), "the statistics page must be reachable");
     Check(app.TestBestStreak() >= 5, "the statistics must show the best streak, not zero");
     h.Shot("08-statistics");
-    h.Click(app.TestNavCenter(2));
+    h.Click(app.TestNavCenter(3));
     h.Frames(3);
     Check(app.TestHistoryCount() == app.TestAnswered() + app.TestSkipped(),
         "history must list every submitted answer and every question passed over");
@@ -859,6 +859,54 @@ void RunChecks(Harness& h) {
     }
     app.TestSetSubject(smm::Subject::Mixed, 0);
 
+    Trace("quick row");
+    // The quick row over the question picks the four rules; the library has the rest.
+    h.Wait(0.3);
+    h.Click(app.TestQuickCenter(1));
+    h.Frames(3);
+    Check(app.TestTopics().size() == 1 && app.TestPicked(1), "the quick row must pick addition out of everything");
+    h.Click(app.TestQuickCenter(2));
+    h.Frames(3);
+    Check(app.TestTopics().size() == 2 && app.TestPicked(2), "the quick row must add a second rule");
+    h.Click(app.TestQuickCenter(1));
+    h.Frames(3);
+    Check(app.TestTopics().size() == 1 && !app.TestPicked(1), "the quick row must take a rule off again");
+    h.Click(app.TestQuickCenter(0));
+    h.Frames(3);
+    Check(app.TestTopics().empty(), "the quick row must go back to everything");
+    Check(h.AnswerActive(), "the quick row must leave the answer field focused");
+
+    Trace("library");
+    // The library page: a tile is picked and unpicked, a whole subject is
+    // picked, and the search narrows what is shown.
+    app.TestOpenLibrary(static_cast<int>(smm::Subject::Units));
+    h.Frames(3);
+    Check(app.TestPage() == 1, "the library page must open");
+    Check(app.TestLibraryShown() >= 6, "the library must list the topics of a subject");
+    h.Click(app.TestLibraryTileCenter(smm::FindTopic(100)->id));
+    h.Frames(3);
+    Check(app.TestTopics().size() == 1 && app.TestPicked(smm::FindTopic(100)->id),
+        "a tile of the library must be picked");
+    h.Click(app.TestLibraryTileCenter(smm::FindTopic(101)->id));
+    h.Frames(3);
+    Check(app.TestTopics().size() == 2, "a second tile must join the pick");
+    h.Click(app.TestLibrarySelectAllCenter());
+    h.Frames(3);
+    Check(static_cast<int>(app.TestTopics().size()) == smm::TopicsInSubject(smm::Subject::Units),
+        "select all must pick every topic of the subject");
+    h.Click(app.TestLibraryClearCenter());
+    h.Frames(3);
+    Check(app.TestTopics().empty(), "clearing the last subject must go back to everything");
+    app.TestSetLibrarySearch(u8"圆");
+    h.Frames(3);
+    Check(app.TestLibraryShown() == 0, "the search must narrow the tiles to the matches");
+    app.TestSetLibrarySearch("");
+    h.Frames(3);
+    h.Shot("07-library");
+    h.Click(app.TestNavCenter(0));
+    h.Frames(3);
+    Check(app.TestPage() == 0 && h.AnswerActive(), "practice must come back from the library");
+
     Trace("multi");
     // Several operations at once: only the chosen ones come up, and all of them do.
     app.TestSetTopics(smm::Subject::Arithmetic, { 1, 2, 3 });
@@ -880,7 +928,8 @@ void RunChecks(Harness& h) {
     h.Shot("03h-multi");
     app.TestSetTopics(smm::Subject::Arithmetic, {});
     h.Frames(2);
-    Check(app.TestTopics().empty(), "an empty selection means all operations");
+    Check(static_cast<int>(app.TestTopics().size()) == smm::kOperationCount - 1,
+        "an empty selection means all operations");
     // The number of operands can be chosen.
     app.TestSetTopics(smm::Subject::Arithmetic, { 1 });
     app.TestSetTerms(3);
@@ -937,7 +986,7 @@ void RunChecks(Harness& h) {
     h.Shot("15-account");
     Trace("rename");
     // On the page itself: click 改名, clear the field, type a name, Enter.
-    h.Click(app.TestNavCenter(3));
+    h.Click(app.TestNavCenter(4));
     h.Frames(2);
     app.TestSetSettingsTab(0);
     h.Frames(3);
@@ -1034,7 +1083,7 @@ void RunChecks(Harness& h) {
     h.Wait(0.5);
     h.Shot("13b-small-level-up");
     h.Wait(2.6);
-    h.Click(app.TestNavCenter(3));
+    h.Click(app.TestNavCenter(4));
     h.Frames(3);
     h.Shot("13c-small-settings");
     h.Click(app.TestNavCenter(0));
@@ -1095,8 +1144,17 @@ void RunLayoutShots(Harness& h) {
         h.Frames(3);
     };
 
+    // Navigation, in the order the header shows it.
+    enum { kPractice = 0, kLibrary = 1, kStatistics = 2, kHistory = 3, kSettings = 4 };
+    auto library = [&](int subject) {
+        app.TestOpenLibrary(subject);
+        h.Frames(3);
+        h.Leave();
+        h.Frames(2);
+    };
+
     // Default window, Chinese, then English.
-    page(0);
+    page(kPractice);
     training(true);
     h.Wait(0.3);
     h.Shot("L04-training");
@@ -1105,44 +1163,52 @@ void RunLayoutShots(Harness& h) {
     language(smm::Language::Chinese);
     training(false);
     h.Frames(3);
-    page(3);
-    h.Shot("L06-settings-account");
+    page(kLibrary);
+    h.Shot("L06-library");
+    library(0);
+    h.Shot("L07-library-all");
+    language(smm::Language::English);
+    h.Shot("L08-library-en");
+    language(smm::Language::Chinese);
+    library(1);
+    page(kSettings);
+    h.Shot("L09-settings-account");
     app.TestSetSettingsTab(1);
     h.Frames(3);
-    h.Shot("L07-settings-display");
+    h.Shot("L10-settings-display");
     app.TestSetSettingsTab(0);
     h.Frames(2);
     language(smm::Language::English);
-    h.Shot("L08-settings-account-en");
+    h.Shot("L11-settings-account-en");
     app.TestSetSettingsTab(1);
     h.Frames(3);
-    h.Shot("L09-settings-display-en");
+    h.Shot("L12-settings-display-en");
     app.TestSetSettingsTab(0);
     h.Frames(2);
     language(smm::Language::Chinese);
-    page(1);
-    h.Shot("L10-statistics");
+    page(kStatistics);
+    h.Shot("L13-statistics");
     language(smm::Language::English);
-    h.Shot("L11-statistics-en");
+    h.Shot("L14-statistics-en");
     language(smm::Language::Chinese);
-    page(2);
-    h.Shot("L12-history");
+    page(kHistory);
+    h.Shot("L15-history");
     language(smm::Language::English);
-    h.Shot("L13-history-en");
+    h.Shot("L16-history-en");
     language(smm::Language::Chinese);
 
     // Long questions.
-    page(0);
+    page(kPractice);
     app.TestSetTopics(smm::Subject::Arithmetic, { static_cast<int>(smm::Operation::Addition) });
     app.TestSetTerms(6);
     app.TestSetDifficulty(6);
     h.Wait(0.5);
-    h.Shot("L14-terms");
+    h.Shot("L17-terms");
     app.TestSetTerms(0);
     app.TestSetOperation(smm::Operation::Sequence);
     app.TestSetDifficulty(10);
     h.Wait(0.5);
-    h.Shot("L15-long");
+    h.Shot("L18-long");
     app.TestSetOperation(smm::Operation::Mixed);
     app.TestSetDifficulty(3);
     h.Wait(0.5);
@@ -1150,55 +1216,59 @@ void RunLayoutShots(Harness& h) {
     // Smallest window.
     SDL_SetWindowSize(h.window, static_cast<int>(720 * h.scale), static_cast<int>(560 * h.scale));
     h.Wait(0.5);
-    h.Shot("L16-small-practice");
+    h.Shot("L19-small-practice");
     training(true);
     h.Wait(0.3);
-    h.Shot("L17-small-training");
+    h.Shot("L20-small-training");
     training(false);
     h.Frames(3);
-    page(3);
-    h.Shot("L18-small-settings");
+    page(kLibrary);
+    h.Shot("L21-small-library");
+    page(kSettings);
+    h.Shot("L22-small-settings");
     app.TestSetSettingsTab(1);
     h.Frames(3);
-    h.Shot("L19-small-settings-display");
+    h.Shot("L23-small-settings-display");
     app.TestSetSettingsTab(0);
     h.Frames(2);
-    page(1);
-    h.Shot("L20-small-statistics");
-    page(2);
-    h.Shot("L21-small-history");
-    page(0);
+    page(kStatistics);
+    h.Shot("L24-small-statistics");
+    page(kHistory);
+    h.Shot("L25-small-history");
+    page(kPractice);
     SDL_SetWindowSize(h.window, static_cast<int>(920 * h.scale), static_cast<int>(640 * h.scale));
     h.Wait(0.5);
 
     // Dark theme.
     app.TestSetDark(true);
     h.Frames(3);
-    h.Shot("L22-dark-practice");
+    h.Shot("L26-dark-practice");
     training(true);
     h.Wait(0.3);
-    h.Shot("L23-dark-training");
+    h.Shot("L27-dark-training");
     training(false);
     h.Frames(3);
-    page(3);
-    h.Shot("L24-dark-settings");
-    page(1);
-    h.Shot("L25-dark-statistics");
-    page(2);
-    h.Shot("L26-dark-history");
-    page(0);
+    page(kLibrary);
+    h.Shot("L28-dark-library");
+    page(kSettings);
+    h.Shot("L29-dark-settings");
+    page(kStatistics);
+    h.Shot("L30-dark-statistics");
+    page(kHistory);
+    h.Shot("L31-dark-history");
+    page(kPractice);
     app.TestSetDark(false);
     h.Frames(3);
 
     // An empty account with a long name: what the pages show with no data.
     app.TestSwitchAccount(u8"这是一个很长的账号名字");
     h.Wait(0.5);
-    h.Shot("L27-long-name");
-    page(1);
-    h.Shot("L28-empty-statistics");
-    page(2);
-    h.Shot("L29-empty-history");
-    page(0);
+    h.Shot("L32-long-name");
+    page(kStatistics);
+    h.Shot("L33-empty-statistics");
+    page(kHistory);
+    h.Shot("L34-empty-history");
+    page(kPractice);
 }
 
 } // namespace
