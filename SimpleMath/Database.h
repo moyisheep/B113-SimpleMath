@@ -51,6 +51,7 @@ struct AttemptRecord {
     double givenAnswer = 0.0;
     bool correct = false;
     bool firstTry = false;
+    bool skipped = false;          // passed over: neither right nor wrong
     int retryCount = 0;
     double elapsedSeconds = 0.0;
     int xpEarned = 0;
@@ -81,6 +82,8 @@ struct Statistics {
     int todayCorrect = 0;
     int totalDays = 0;          // days with at least one answer, ever
     int longestStreak = 0;      // longest run of consecutive days
+    int totalSkipped = 0;       // questions passed over, ever
+    int todaySkipped = 0;       // questions passed over today
     double averageSeconds = 0.0;  // median of the most recent first-try correct answers
     int medianSamples = 0;        // how many answers that median is based on
     std::vector<DailyStat> week;
@@ -109,6 +112,9 @@ public:
     bool SaveAttempt(const Attempt& attempt, int xpDelta, int streak);
     bool FinishSession(const SessionSummary& summary);
     std::vector<Question> LoadReviewQuestions(int limit = 20);
+    // Writes every answer of the account in use to a CSV file, oldest first.
+    // False when the file cannot be written.
+    bool ExportAttempts(const std::string& path, int& count);
 
     int GetSetting(const std::string& key, int fallback);
     bool SetSetting(const std::string& key, int value);

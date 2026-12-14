@@ -39,7 +39,13 @@ struct TopicInfo {
 const char* SubjectName(Subject subject);
 const char* SubjectKey(Subject subject);
 // Every subject can be chosen at any time, and mixed practice draws from all
-// of them from the first question on: levels never lock content.
+// of them from the first question on: levels never lock a subject or a level.
+
+// Picks the subject for one question of mixed practice. `mask` limits the
+// choice: bit i is subject i, 0 means every subject.
+Subject PickSubject(Subject subject, std::mt19937& random, int mask = 0);
+// The subject a mask stands for: the one it holds, or "mixed" for several.
+Subject SubjectOfMask(int mask);
 
 // Number of non-arithmetic topics.
 int TopicCount();

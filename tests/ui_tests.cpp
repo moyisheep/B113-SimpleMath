@@ -6,6 +6,7 @@
 #include <imgui_impl_sdlrenderer3.h>
 #include <imgui_internal.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -94,6 +95,21 @@ bool HasWindow(const char* prefix) {
         if (std::string(window->Name).rfind(prefix, 0) == 0) return true;
     }
     return false;
+}
+
+// An environment variable, empty when it is not set.
+std::string Environment(const char* name) {
+#if defined(_MSC_VER)
+    char* value = nullptr;
+    size_t size = 0;
+    if (_dupenv_s(&value, &size, name) != 0 || value == nullptr) return std::string();
+    std::string text = value;
+    free(value);
+    return text;
+#else
+    const char* value = std::getenv(name);
+    return value ? value : "";
+#endif
 }
 
 // Progress trace. Set SMM_TRACE to a file name to see where a run stopped.
@@ -580,14 +596,69 @@ void RunChecks(Harness& h) {
         "the wrong answer must be cleared and the question kept");
     app.TestSetAutoJudge(true);
 
+    Trace("training");
+    // The training settings open beside the question: no page change, and the
+    // question stays where it is.
+    h.Click(app.TestTrainingToggleCenter());
+    h.Frames(3);
+    Check(app.TestTrainingPanelOpen() && app.TestPage() == 0, "the training settings must open beside the question");
+    {
+        ImGuiWindow* panel = nullptr;
+        for (ImGuiWindow* candidate : ImGui::GetCurrentContext()->Windows) {
+            if (std::string(candidate->Name).rfind("SimpleMathRoot/TrainingPanel", 0) == 0) panel = candidate;
+        }
+        Check(panel != nullptr, "the training settings must exist");
+        int conflicts = 0;
+        if (panel != nullptr) {
+            for (float y = panel->Pos.y + 20; y < panel->Pos.y + panel->Size.y - 10; y += 34) {
+                Trace("sweep row " + std::to_string(static_cast<int>(y)));
+                for (float x = panel->Pos.x + 20; x < panel->Pos.x + panel->Size.x - 10; x += 35) {
+                    h.Hover(ImVec2(x, y));
+                    if (ImGui::GetCurrentContext()->DebugDrawIdConflictsCount != 0) ++conflicts;
+                }
+            }
+        }
+        Check(conflicts == 0, "the training settings must not contain controls with duplicate identifiers");
+    }
+    h.Shot("07a-training-panel");
+    // The question is still answered with the panel open, and the field keeps
+    // the keyboard when the pointer is not on a control.
+    const int answeredWithPanel = app.TestAnswered();
+    h.Wait(0.3);
+    h.Type(app.TestQuestion().AnswerText());
+    Check(app.TestAnswered() == answeredWithPanel + 1, "the question must be answerable with the settings open");
+    h.Click(app.TestTrainingToggleCenter());
+    h.Frames(3);
+    Check(!app.TestTrainingPanelOpen(), "the training settings must close again");
+    Check(h.AnswerActive(), "closing the training settings must leave the field focused");
+
+    Trace("skip");
+    // A question that is not known can be passed over: by the button, by Tab.
+    {
+        const int answeredBeforeSkip = app.TestAnswered();
+        const int xpBeforeSkip = app.TestXp();
+        const int streakBeforeSkip = app.TestStreak();
+        h.Click(app.TestSkipCenter());
+        h.Frames(3);
+        Check(app.TestSkipped() == 1, "the skip button must pass over the question");
+        Check(app.TestAnswered() == answeredBeforeSkip && app.TestXp() == xpBeforeSkip
+            && app.TestStreak() == streakBeforeSkip,
+            "skipping must not count as an answer or change experience");
+        h.Wait(0.3);
+        h.Press(SDLK_TAB);
+        h.Frames(3);
+        Check(app.TestSkipped() == 2 && app.TestAnswerBuffer().empty(), "Tab must pass over the question");
+        Check(app.TestAnswered() == answeredBeforeSkip && app.TestXp() == xpBeforeSkip,
+            "a skipped question must not be submitted");
+    }
+
     Trace("settings");
     // Settings: a page of its own, reached from the header; Escape goes back.
     h.Click(app.TestNavCenter(3));
     h.Frames(2);
     Check(app.TestPage() == 3, "the settings button must open the settings page");
     // ImGui reports duplicate identifiers when the mouse hovers the offending
-    // control, so sweep the pointer across every tab of the page. Labels such
-    // as "1" appear both as a level and as a digit count and must stay distinct.
+    // control, so sweep the pointer across every tab of the page.
     {
         // Child windows are not in the name table: look through the list.
         ImGuiWindow* page = nullptr;
@@ -596,7 +667,7 @@ void RunChecks(Harness& h) {
         }
         Check(page != nullptr, "the settings page must exist");
         int conflicts = 0;
-        for (int tab = 0; tab < 3 && page != nullptr; ++tab) {
+        for (int tab = 0; tab < 2 && page != nullptr; ++tab) {
             app.TestSetSettingsTab(tab);
             h.Frames(2);
             for (float y = page->Pos.y + 20; y < page->Pos.y + page->Size.y - 10; y += 34) {
@@ -609,18 +680,15 @@ void RunChecks(Harness& h) {
         }
         Check(conflicts == 0, "the settings must not contain controls with duplicate identifiers");
     }
-    app.TestSetSettingsTab(0);
-    h.Frames(2);
-    h.Shot("07-settings");
+    app.TestSetSettingsTab(1);
+    h.Frames(3);
+    h.Shot("07c-settings-display");
     app.TestSetLanguage(smm::Language::English);
     h.Frames(3);
     h.Shot("07d-settings-english");
     app.TestSetLanguage(smm::Language::Chinese);
     h.Frames(2);
-    app.TestSetSettingsTab(2);
-    h.Frames(3);
-    h.Shot("07c-settings-display");
-    app.TestSetSettingsTab(1);
+    app.TestSetSettingsTab(0);
     h.Frames(3);
     h.Shot("07b-settings-account");
     h.Press(SDLK_ESCAPE);
@@ -649,8 +717,15 @@ void RunChecks(Harness& h) {
     h.Type(app.TestQuestion().AnswerText());
     h.Wait(0.3);
     Check(app.TestDigits() == 3, "the chosen digit count must be kept");
-    Check(app.TestQuestion().digits == std::min(3, smm::MaxDigits(app.TestQuestion().operation)),
-        "a fixed digit count must shape the next question");
+    // A question that comes back from earlier keeps the shape it had.
+    bool shaped = false;
+    for (int index = 0; index < 12 && !shaped; ++index) {
+        h.Wait(0.3);
+        shaped = !app.TestReplay()
+            && app.TestQuestion().digits == std::min(3, smm::MaxDigits(app.TestQuestion().operation));
+        if (!shaped) h.Type(app.TestQuestion().AnswerText());
+    }
+    Check(shaped, "a fixed digit count must shape the next question");
     app.TestSetDigits(0);
     h.Wait(0.3);
     h.Type(app.TestQuestion().AnswerText());
@@ -666,7 +741,8 @@ void RunChecks(Harness& h) {
     h.Shot("08-statistics");
     h.Click(app.TestNavCenter(2));
     h.Frames(3);
-    Check(app.TestHistoryCount() == app.TestAnswered(), "history must list every submitted answer");
+    Check(app.TestHistoryCount() == app.TestAnswered() + app.TestSkipped(),
+        "history must list every submitted answer and every question passed over");
     h.Shot("09-history");
     h.Click(app.TestNavCenter(0));
     h.Frames(3);
@@ -757,6 +833,23 @@ void RunChecks(Harness& h) {
     app.TestSetTopics(smm::Subject::Arithmetic, {});
     h.Frames(2);
     Check(app.TestTopics().empty(), "an empty selection means all operations");
+    // The number of operands can be chosen.
+    app.TestSetTopics(smm::Subject::Arithmetic, { 1 });
+    app.TestSetTerms(3);
+    h.Frames(3);
+    Check(app.TestTerms() == 3, "the chosen number of terms must be kept");
+    bool chained = false;
+    for (int index = 0; index < 12 && !chained; ++index) {
+        h.Wait(0.3);
+        chained = !app.TestReplay() && app.TestQuestion().terms.size() == 3;
+        if (!chained) h.Type(app.TestQuestion().AnswerText());
+    }
+    Check(chained, "three terms must be asked for");
+    h.Shot("03i-terms");
+    app.TestSetTerms(0);
+    app.TestSetTopics(smm::Subject::Arithmetic, {});
+    h.Frames(2);
+    Check(app.TestTerms() == 0, "the number of terms must return to automatic");
 
     Trace("dark");
     // Dark theme with both kinds of feedback.
@@ -798,7 +891,7 @@ void RunChecks(Harness& h) {
     // On the page itself: click 改名, clear the field, type a name, Enter.
     h.Click(app.TestNavCenter(3));
     h.Frames(2);
-    app.TestSetSettingsTab(1);
+    app.TestSetSettingsTab(0);
     h.Frames(3);
     h.Click(app.TestRenameCenter());
     h.Frames(3);
@@ -833,6 +926,20 @@ void RunChecks(Harness& h) {
     h.Frames(3);
     Check(app.TestAccountCount() == 2 && app.TestAccountName() == u8"小明", "an account must be removable");
     h.Shot("16-accounts");
+    // The whole record can be written out as a table.
+    app.TestExportActive();
+    h.Frames(2);
+    {
+        const std::string path = app.TestExportPath();
+        Check(!path.empty() && std::filesystem::exists(path), "the records must be exported to a file");
+        std::string head;
+        {
+            std::ifstream file(path, std::ios::binary);
+            std::getline(file, head);
+        }
+        Check(head.find("time,question,topic") != std::string::npos, "the export must start with a header");
+        std::filesystem::remove(path);
+    }
     app.TestSetLanguage(smm::Language::English);
     h.Frames(3);
     h.Shot("16b-accounts-english");
@@ -861,8 +968,15 @@ void RunChecks(Harness& h) {
     }
     Check(h.AnswerActive(), "small window: the field must stay active");
     h.Shot("13-small");
-    // The level-up lines must fit between the subject bar and the question
-    // even here, where the stage is at its shortest.
+    app.TestTrainingPanel(true);
+    h.Frames(3);
+    Check(app.TestSlotMax().x <= width && app.TestSlotMin().x >= 0.0f,
+        "small window: the answer field must stay visible with the training settings open");
+    h.Shot("13d-small-training");
+    app.TestTrainingPanel(false);
+    h.Frames(3);
+    // The level-up lines must fit between the header and the question even
+    // here, where the stage is at its shortest.
     for (int index = 0; index < 60 && !app.TestBannerVisible(); ++index) {
         h.Wait(0.25);
         h.Type(app.TestQuestion().AnswerText());
@@ -877,6 +991,97 @@ void RunChecks(Harness& h) {
     h.Click(app.TestNavCenter(0));
     h.Frames(3);
     Check(h.AnswerActive(), "small window: the field must stay active after the settings");
+}
+
+// A quick look at the layout at any scale and window size, without the full
+// run: SMM_LAYOUT_SHOTS=1 SMM_SCALE=1.5 SMM_WINDOW=920x640. The shots are
+// saved next to the others, with an "L" in front of the name.
+void RunLayoutShots(Harness& h) {
+    smm::App& app = h.app;
+    h.WaitForFocus();
+    h.Frames(6);
+    h.Wait(0.4);
+    h.Shot("L01-start");
+    const std::string answer = app.TestQuestion().AnswerText();
+    h.Type(answer.substr(0, answer.size() / 2));
+    h.Frames(2);
+    h.Shot("L02-typed");
+    // An answer with decimals, typed in full: the box has to show all of it.
+    app.TestSetSubject(smm::Subject::Arithmetic, 0);
+    app.TestSetDifficulty(5);
+    for (int index = 0; index < 80 && app.TestQuestion().exact; ++index) {
+        h.Wait(0.25);
+        h.Type(app.TestQuestion().AnswerText());
+    }
+    h.Wait(0.4);
+    h.Type(app.TestQuestion().AnswerText());
+    h.Wait(0.4);
+    // A long chain of terms.
+    app.TestSetTopics(smm::Subject::Arithmetic, { static_cast<int>(smm::Operation::Addition) });
+    app.TestSetTerms(6);
+    app.TestSetDifficulty(6);
+    h.Wait(0.5);
+    h.Shot("L03-terms");
+    app.TestSetTerms(0);
+    app.TestSetOperation(smm::Operation::Sequence);
+    app.TestSetDifficulty(10);
+    h.Wait(0.5);
+    h.Shot("L04-long");
+    app.TestSetOperation(smm::Operation::Mixed);
+    app.TestSetDifficulty(3);
+    h.Wait(0.5);
+    app.TestTrainingPanel(true);
+    h.Frames(3);
+    h.Shot("L05-training");
+    app.TestSetLanguage(smm::Language::English);
+    h.Frames(3);
+    h.Shot("L06-training-en");
+    app.TestSetLanguage(smm::Language::Chinese);
+    h.Frames(2);
+    app.TestTrainingPanel(false);
+    h.Frames(3);
+    h.Click(app.TestNavCenter(3));
+    h.Frames(3);
+    for (int tab = 0; tab < 2; ++tab) {
+        app.TestSetSettingsTab(tab);
+        h.Frames(3);
+        h.Shot("L07-settings-" + std::to_string(tab));
+    }
+    app.TestSetLanguage(smm::Language::English);
+    h.Frames(3);
+    for (int tab = 0; tab < 2; ++tab) {
+        app.TestSetSettingsTab(tab);
+        h.Frames(3);
+        h.Shot("L08-settings-en-" + std::to_string(tab));
+    }
+    app.TestSetLanguage(smm::Language::Chinese);
+    h.Frames(2);
+    h.Click(app.TestNavCenter(0));
+    h.Frames(3);
+    h.Click(app.TestNavCenter(1));
+    h.Frames(3);
+    h.Shot("L09-statistics");
+    h.Click(app.TestNavCenter(2));
+    h.Frames(3);
+    h.Shot("L10-history");
+    h.Click(app.TestNavCenter(0));
+    h.Frames(3);
+    app.TestSwitchAccount(u8"这是一个很长的账号名字");
+    h.Wait(0.5);
+    h.Shot("L11-long-name");
+    SDL_SetWindowSize(h.window, static_cast<int>(720 * h.scale), static_cast<int>(560 * h.scale));
+    h.Wait(0.5);
+    h.Shot("L12-small");
+    app.TestTrainingPanel(true);
+    h.Frames(3);
+    h.Shot("L13-small-training");
+    app.TestTrainingPanel(false);
+    h.Frames(2);
+    h.Click(app.TestNavCenter(3));
+    h.Frames(3);
+    h.Shot("L14-small-settings");
+    h.Click(app.TestNavCenter(0));
+    h.Frames(3);
 }
 
 } // namespace
@@ -910,11 +1115,30 @@ static int RunTests() {
         SDL_Quit();
         return 1;
     }
-    const float scale = smm::WindowDisplayScale(window);
-    smm::FitWindowToDisplay(window, 920, 640, 720, 560);
+    // SMM_SCALE and SMM_WINDOW ("920x640", logical) pretend the screen has
+    // another pixel density or the window another size, so the layout can be
+    // checked on screens this machine does not have.
+    float scale = smm::WindowDisplayScale(window);
+    int logicalWidth = 920;
+    int logicalHeight = 640;
+    const std::string forcedScale = Environment("SMM_SCALE");
+    const std::string forcedSize = Environment("SMM_WINDOW");
+    if (!forcedScale.empty()) scale = std::clamp(static_cast<float>(std::atof(forcedScale.c_str())), 0.75f, 3.0f);
+    const std::size_t cross = forcedSize.find('x');
+    if (cross != std::string::npos) {
+        logicalWidth = std::max(320, std::atoi(forcedSize.substr(0, cross).c_str()));
+        logicalHeight = std::max(240, std::atoi(forcedSize.substr(cross + 1).c_str()));
+    }
+    if (!forcedScale.empty() || cross != std::string::npos) {
+        SDL_SetWindowMinimumSize(window, static_cast<int>(720 * scale), static_cast<int>(560 * scale));
+        SDL_SetWindowSize(window, static_cast<int>(logicalWidth * scale), static_cast<int>(logicalHeight * scale));
+    } else {
+        smm::FitWindowToDisplay(window, 920, 640, 720, 560);
+    }
     SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
     SDL_SetRenderVSync(renderer, 0);
     SDL_ShowWindow(window);
+    const bool layoutShots = !Environment("SMM_LAYOUT_SHOTS").empty();
 
     Trace("run: window ready");
     int result = 0;
@@ -934,11 +1158,15 @@ static int RunTests() {
             result = 1;
         } else {
             Trace("run: checks");
-            RunChecks(h);
+            if (layoutShots) {
+                RunLayoutShots(h);
+            } else {
+                RunChecks(h);
+            }
 #if defined(_WIN32)
             char* realInput = nullptr;
             size_t realInputSize = 0;
-            if (_dupenv_s(&realInput, &realInputSize, "SMM_REAL_INPUT") == 0 && realInput != nullptr) {
+            if (!layoutShots && _dupenv_s(&realInput, &realInputSize, "SMM_REAL_INPUT") == 0 && realInput != nullptr) {
                 RealInputChecks(h);
                 free(realInput);
             }
@@ -966,7 +1194,7 @@ static int RunTests() {
         if (!h.app.Initialize(window, path.string(), scale)) {
             std::cerr << "restart failed\n";
             result = 1;
-        } else {
+        } else if (!layoutShots) {
             h.Frames(4);
             Check(savedXp > 0 && h.app.TestXp() == savedXp, "experience must survive a restart");
             Check(h.AnswerActive(), "the field must be active after a restart");
@@ -987,6 +1215,10 @@ static int RunTests() {
     std::filesystem::remove(wal);
     std::filesystem::remove(shm);
 
+    if (layoutShots) {
+        std::cout << "layout shots saved\n";
+        return result;
+    }
     if (failures != 0) {
         std::cerr << failures << " UI checks failed\n";
         return 1;

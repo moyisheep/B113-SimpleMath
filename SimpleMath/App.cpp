@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <filesystem>
 
 namespace smm {
 namespace {
@@ -21,7 +23,8 @@ constexpr float kFooterHeight = 76.0f;
 constexpr float kHeroSize = 72.0f;
 constexpr float kHeroMinSize = 34.0f;
 constexpr float kAnswerSize = 54.0f;
-constexpr float kHeroGap = 30.0f;
+// Space between the bottom of the question's line and the answer box.
+constexpr float kHeroGap = 18.0f;
 constexpr float kWrongHoldSeconds = 0.38f;
 // The answered question leaves upwards and is gone before the next one fades
 // in, so two big numbers are never drawn on top of each other.
@@ -205,6 +208,7 @@ Language DetectSystemLanguage() {
 
 bool App::Initialize(SDL_Window* window, const std::string& databasePath, float displayScale) {
     window_ = window;
+    databasePath_ = databasePath;
     // Until the stored choice is known, names are made in the system language.
     smm::SetLanguage(DetectSystemLanguage());
     // An account only tells apart who uses this computer, so the first one is
@@ -256,6 +260,12 @@ void App::SaveTopics() {
         MaskOfTopics(configuration_.subject, configuration_.topics));
 }
 
+void App::SaveDifficulty() {
+    database_.SetProfileSetting("difficulty", configuration_.difficulty);
+    database_.SetProfileSetting("digits", configuration_.digits);
+    database_.SetProfileSetting("adaptive", configuration_.mode == TrainingMode::Continuous ? 1 : 0);
+}
+
 // Everything that belongs to the account in use: experience, history, what
 // it was practising and what it is good at.
 bool App::LoadAccount() {
@@ -263,28 +273,36 @@ bool App::LoadAccount() {
     statistics_ = database_.LoadStatistics();
     advice_ = BuildAdvice();
     todayBase_ = statistics_.todayAnswered;
-    totalDaysBase_ = statistics_.totalDays;
     configuration_.mode = database_.GetProfileSetting("adaptive", 1) == 0
         ? TrainingMode::Fixed : TrainingMode::Continuous;
-    const bool hasSubject = database_.GetProfileSetting("subject", -1) >= 0;
-    if (hasSubject) {
-        configuration_.subject = static_cast<Subject>(std::clamp(
-            database_.GetProfileSetting("subject", 0), 0, kSubjectCount));
+    // Which subjects to practise. Versions before the pool stored one subject,
+    // or none at all for "mixed"; older ones still stored one operation.
+    const int storedMask = database_.GetProfileSetting("subjects", -1);
+    if (storedMask >= 0) {
+        configuration_.subjectMask = storedMask;
+        configuration_.subject = SubjectOfMask(storedMask);
         configuration_.topics = LoadTopics(configuration_.subject);
-        if (configuration_.subject == Subject::Mixed && configuration_.topics.empty()) {
+    } else if (database_.GetProfileSetting("subject", -1) >= 0) {
+        const int single = std::clamp(database_.GetProfileSetting("subject", 0), 0, kSubjectCount);
+        configuration_.subjectMask = single >= 1 ? 1 << single : 0;
+        configuration_.subject = SubjectOfMask(configuration_.subjectMask);
+        configuration_.topics = LoadTopics(configuration_.subject);
+        if (configuration_.subject == Subject::Mixed) {
             // An earlier version kept one arithmetic operation next to "mixed".
-            const int single = database_.GetProfileSetting("topic", 0);
-            if (single >= 1 && single <= kOperationCount) {
+            const int operation = database_.GetProfileSetting("topic", 0);
+            if (operation >= 1 && operation <= kOperationCount) {
+                configuration_.subjectMask = 1 << static_cast<int>(Subject::Arithmetic);
                 configuration_.subject = Subject::Arithmetic;
-                configuration_.topics = { single };
+                configuration_.topics = { operation };
             }
         }
     } else {
-        // Versions before subjects stored one arithmetic operation.
         const int operation = std::clamp(database_.GetProfileSetting("operation", 0), 0, kOperationCount);
-        configuration_.subject = operation >= 1 ? Subject::Arithmetic : Subject::Mixed;
+        configuration_.subjectMask = operation >= 1 ? 1 << static_cast<int>(Subject::Arithmetic) : 0;
+        configuration_.subject = SubjectOfMask(configuration_.subjectMask);
         configuration_.topics = operation >= 1 ? std::vector<int>{ operation } : std::vector<int>{};
     }
+    configuration_.terms = std::clamp(database_.GetProfileSetting("terms", 0), 0, kMaxTerms);
     configuration_.difficulty = std::clamp(database_.GetProfileSetting("difficulty", 1), 1, kMaxDifficulty);
     configuration_.digits = std::clamp(database_.GetProfileSetting("digits", 0), 0, kMaxDigits);
     autoJudge_ = database_.GetProfileSetting("auto_judge", 1) != 0;
@@ -420,7 +438,8 @@ void App::Shutdown() {
     if (!initialized_) return;
     RetryPendingAttempts();
     SaveActiveSession();
-    database_.SetProfileSetting("subject", static_cast<int>(configuration_.subject));
+    database_.SetProfileSetting("subjects", configuration_.subjectMask);
+    database_.SetProfileSetting("terms", configuration_.terms);
     database_.SetProfileSetting("difficulty", configuration_.difficulty);
     database_.SetProfileSetting("adaptive", configuration_.mode == TrainingMode::Continuous ? 1 : 0);
     database_.SetProfileSetting("digits", configuration_.digits);
@@ -473,6 +492,11 @@ bool App::HandleEvent(const SDL_Event& event) {
         clearRequested_ = true;
         return true;
     }
+    // Tab passes over a question that is not known.
+    if (event.key.key == SDLK_TAB) {
+        skipRequested_ = true;
+        return true;
+    }
     return false;
 }
 
@@ -512,7 +536,9 @@ void App::Render() {
         Navigate(Page::Practice);
     }
 
-    if (page_ == Page::Practice && !paused_) questionElapsed_ += frameDelta_;
+    // The clock of the question on screen stops while the training settings
+    // are open: nobody is answering.
+    if (page_ == Page::Practice && !trainingPanel_ && !paused_) questionElapsed_ += frameDelta_;
     // Text that depends on the language is rebuilt when it changes.
     if (cachedLanguage_ != GetLanguage()) {
         cachedLanguage_ = GetLanguage();
@@ -558,16 +584,20 @@ void App::Render() {
     const float width = ImGui::GetWindowWidth();
     const float height = ImGui::GetWindowHeight();
     const float margin = std::max(28.0f * s, width * 0.055f);
+    // The training settings sit beside the question, not on top of it: the
+    // stage keeps the room that is left.
+    const float panelWidth = page_ == Page::Practice && trainingPanel_ ? TrainingPanelWidth(width) : 0.0f;
     Layout layout;
-    layout.width = std::min(920.0f * s, width - margin * 2.0f);
-    layout.left = (width - layout.width) * 0.5f;
-    layout.top = (kHeaderHeight + (page_ == Page::Practice ? 44.0f : 12.0f)) * s;
+    layout.width = std::min(920.0f * s, width - margin * 2.0f - panelWidth);
+    layout.left = (width - panelWidth - layout.width) * 0.5f;
+    layout.top = (kHeaderHeight + (page_ == Page::Practice ? 16.0f : 12.0f)) * s;
     layout.bottom = page_ == Page::Practice ? height - kFooterHeight * s : height - 22.0f * s;
 
     RenderHeader(layout);
     if (page_ == Page::Practice) {
         RenderPractice(layout);
         RenderFooter(layout);
+        if (trainingPanel_) RenderTrainingPanel(layout);
     } else if (page_ == Page::Statistics) {
         RenderStatistics(layout);
     } else if (page_ == Page::History) {
@@ -664,7 +694,7 @@ void App::RenderHeader(const Layout& layout) {
         draw->AddText(fonts_.name, bodySize, ImVec2(nameX, levelTop),
             Rgba(ImGui::IsItemHovered() ? palette_.accent : palette_.muted), shown.c_str());
         if (clicked) {
-            settingsTab_ = 1;
+            settingsTab_ = 0;
             Navigate(Page::Settings);
         }
     }
@@ -740,6 +770,16 @@ bool App::ChipFlow::Chip(const char* id, const char* label, bool selected, bool 
     return clicked;
 }
 
+void App::ChipFlow::Text(const char* text) {
+    ImGui::SetCursorPos(ImVec2(left, top));
+    ImGui::PushTextWrapPos(right);
+    ImGui::TextDisabled("%s", text);
+    ImGui::PopTextWrapPos();
+    const float height = ImGui::GetCursorPosY() - top;
+    rows = std::max(1, static_cast<int>((height + gap) / (chipHeight + gap)));
+    x = left;
+}
+
 void App::Panel::Begin(const char* title, const char* hint) {
     const float s = app->uiScale_;
     left = ImGui::GetCursorPosX();
@@ -803,10 +843,11 @@ void App::RenderSettings(const Layout& layout) {
     ImGui::TextUnformatted(Text(T_SettingsTitle));
     ImGui::PopFont();
 
-    // Tabs: what to practise, who is using the computer, how the window looks.
+    // Tabs: who is using the computer, and how the window looks. What to
+    // practise lives beside the question, on the practice page.
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    const char* const tabLabels[3] = { Text(T_SettingsPractice), Text(T_SettingsAccount), Text(T_SettingsDisplay) };
-    for (int index = 0; index < 3; ++index) {
+    const char* const tabLabels[2] = { Text(T_SettingsAccount), Text(T_SettingsDisplay) };
+    for (int index = 0; index < 2; ++index) {
         if (index > 0) ImGui::SameLine(0.0f, 4.0f * s);
         const bool active = settingsTab_ == index;
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
@@ -834,8 +875,6 @@ void App::RenderSettings(const Layout& layout) {
     panel.padY = 18.0f * s;
     panel.labelWidth = 86.0f * s;
     if (settingsTab_ == 0) {
-        RenderSettingsPractice(panel);
-    } else if (settingsTab_ == 1) {
         RenderSettingsAccount(panel);
     } else {
         RenderSettingsDisplay(panel);
@@ -843,27 +882,61 @@ void App::RenderSettings(const Layout& layout) {
     ImGui::EndChild();
 }
 
-void App::RenderSettingsPractice(Panel& panel) {
-    // What to practise. A change of subject or topic replaces the question on
-    // the practice page at once, so it is never answered in vain.
-    panel.Begin(Text(T_CardWhat), Text(T_CardWhatHint));
-    panel.Group(Text(T_Subject));
-    for (int index = 0; index <= kSubjectCount; ++index) {
-        const auto subject = static_cast<Subject>(index);
-        if (panel.flow.Chip("subject", SubjectName(subject), configuration_.subject == subject)) {
-            SetSubject(subject);
-        }
-    }
-    panel.EndGroup();
+float App::TrainingPanelWidth(float windowWidth) const {
+    return std::min(380.0f * uiScale_, std::max(260.0f * uiScale_, windowWidth * 0.42f));
+}
 
-    panel.Group(Text(T_Topic));
+// Everything about what is practised, beside the question. Changing anything
+// here brings a new question at once, so the effect is seen without leaving
+// the page or answering a question that is no longer wanted.
+void App::RenderTrainingPanel(const Layout& layout) {
+    (void)layout;
+    const float s = uiScale_;
+    const ImVec2 origin = ImGui::GetWindowPos();
+    const float windowWidth = ImGui::GetWindowWidth();
+    const float width = TrainingPanelWidth(windowWidth);
+    ImGui::SetCursorScreenPos(ImVec2(origin.x + windowWidth - width, origin.y + kHeaderHeight * s));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, palette_.surface);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(20.0f * s, 18.0f * s));
+    ImGui::BeginChild("TrainingPanel", ImVec2(width, ImGui::GetWindowHeight() - kHeaderHeight * s),
+        ImGuiChildFlags_AlwaysUseWindowPadding);
+    const float inner = ImGui::GetContentRegionAvail().x;
+
+    ImGui::PushFont(fonts_.heading);
+    ImGui::TextUnformatted(Text(T_TrainingSettings));
+    ImGui::PopFont();
+    ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
+
+    ChipFlow flow;
+    const float chipHeight = 30.0f * s;
+    const float gap = 6.0f * s;
+    const auto begin = [&](const char* label) {
+        ImGui::TextDisabled("%s", label);
+        flow.Begin(palette_, ImGui::GetCursorPosX(), ImGui::GetCursorPosX() + inner, ImGui::GetCursorPosY(),
+            chipHeight, gap);
+    };
+    const auto end = [&]() {
+        ImGui::SetCursorPosY(flow.Bottom() + 10.0f * s);
+    };
+
+    // Which subjects. Several can be on at once: that is mixed practice.
+    begin(Text(T_Subject));
+    if (flow.Chip("subject", Text(T_AllTopics), configuration_.subjectMask == 0)) SetSubjectMask(0);
+    for (int index = 1; index <= kSubjectCount; ++index) {
+        const bool on = configuration_.subjectMask == 0 || (configuration_.subjectMask & (1 << index)) != 0;
+        if (flow.Chip("subject", SubjectName(static_cast<Subject>(index)), on)) ToggleSubject(index);
+    }
+    end();
+
+    // Which topics of the subject.
+    begin(Text(T_Topic));
     if (configuration_.subject == Subject::Mixed) {
-        panel.RowText(Text(T_MixedTopicsNote));
+        flow.Text(Text(T_MixedTopicsNote));
     } else {
-        if (panel.flow.Chip("topic", Text(T_AllTopics), configuration_.topics.empty())) SetTopics({});
+        if (flow.Chip("topic", Text(T_AllTopics), configuration_.topics.empty())) SetTopics({});
         if (configuration_.subject == Subject::Arithmetic) {
             for (int index = 1; index <= kOperationCount; ++index) {
-                if (panel.flow.Chip("topic", OperationName(static_cast<Operation>(index)),
+                if (flow.Chip("topic", OperationName(static_cast<Operation>(index)),
                     Contains(configuration_.topics, index))) {
                     ToggleTopic(index);
                 }
@@ -872,54 +945,92 @@ void App::RenderSettingsPractice(Panel& panel) {
             const int first = FirstTopicOf(configuration_.subject);
             for (int index = 0; index < TopicsInSubject(configuration_.subject); ++index) {
                 const TopicInfo& info = Topic(first + index);
-                if (panel.flow.Chip("topic", Text(info.title), Contains(configuration_.topics, info.id))) {
+                if (flow.Chip("topic", Text(info.title), Contains(configuration_.topics, info.id))) {
                     ToggleTopic(info.id);
                 }
             }
         }
     }
-    panel.EndGroup();
-    panel.End();
+    end();
 
-    // How hard.
-    panel.Begin(Text(T_CardDifficulty));
+    // A label, a switch between "smart" and a fixed value, and a slider. The
+    // question follows when the slider is let go, not while it is dragged.
+    struct SliderRow {
+        bool switchClicked = false;
+        bool moved = false;
+        bool released = false;
+        int value = 0;
+    };
+    const auto sliderRow = [&](const char* label, const char* id, const char* switchLabel, bool switchOn,
+        int value, int low, int high) {
+        SliderRow row;
+        row.value = value;
+        const float rowTop = ImGui::GetCursorPosY();
+        ImGui::TextDisabled("%s", label);
+        ImGui::SameLine();
+        const float switchX = ImGui::GetCursorPosX();
+        const float switchWidth = 64.0f * s;
+        flow.Begin(palette_, switchX, switchX + switchWidth, rowTop - 4.0f * s, 28.0f * s, gap);
+        row.switchClicked = flow.Chip(id, switchLabel, switchOn);
+        ImGui::SetCursorPos(ImVec2(switchX + switchWidth + gap, rowTop - 5.0f * s));
+        ImGui::SetNextItemWidth(std::max(60.0f, ImGui::GetContentRegionAvail().x));
+        row.moved = ImGui::SliderInt((std::string("##") + id).c_str(), &row.value, low, high, "%d",
+            ImGuiSliderFlags_AlwaysClamp);
+        row.released = ImGui::IsItemDeactivated();
+        ImGui::SetCursorPosY(rowTop + 42.0f * s);
+        return row;
+    };
+    // What was let go is stored, and the question on screen is replaced.
+    const auto settle = [&]() {
+        if (!sliderMoved_) return;
+        sliderMoved_ = false;
+        SaveDifficulty();
+        ApplyQuestionChange();
+    };
+
     const bool adaptive = configuration_.mode == TrainingMode::Continuous;
-    const bool onLadder = configuration_.digits == 0;
-    panel.Group(Text(T_Level));
-    if (panel.flow.Chip("level", Text(T_Smart), adaptive)) SetAdaptive(true);
-    for (int level = 1; level <= kMaxDifficulty; ++level) {
-        char label[8];
-        std::snprintf(label, sizeof(label), "%d", level);
-        if (panel.flow.Chip("level", label, onLadder && !adaptive && configuration_.difficulty == level)) {
-            SetDifficulty(level);
+    const SliderRow level = sliderRow(Text(T_Level), "smart", Text(T_Smart), adaptive,
+        adaptive ? session_.currentQuestion().difficulty : configuration_.difficulty, 1, kMaxDifficulty);
+    if (level.switchClicked) {
+        SetAdaptive(true);
+    } else if (level.moved) {
+        SetDifficulty(level.value, false);
+        sliderMoved_ = true;
+    }
+    if (level.released) settle();
+
+    const SliderRow digits = sliderRow(Text(T_Digits), "auto", Text(T_Auto), configuration_.digits == 0,
+        configuration_.digits, 0, kMaxDigits);
+    if (digits.switchClicked) {
+        SetDigits(0);
+    } else if (digits.moved) {
+        SetDigits(digits.value, false);
+        sliderMoved_ = true;
+    }
+    if (digits.released) settle();
+
+    // How many operands a question has. Only arithmetic has chains.
+    if (configuration_.subject == Subject::Arithmetic || configuration_.subject == Subject::Mixed) {
+        begin(Text(T_Terms));
+        if (flow.Chip("terms", Text(T_Auto), configuration_.terms == 0)) SetTerms(0);
+        for (int terms = 2; terms <= kMaxTerms; ++terms) {
+            char label[8];
+            std::snprintf(label, sizeof(label), "%d", terms);
+            if (flow.Chip("terms", label, configuration_.terms == terms)) SetTerms(terms);
         }
+        end();
     }
-    panel.EndGroup();
-    panel.Group(Text(T_Digits));
-    if (panel.flow.Chip("digits", Text(T_Auto), onLadder)) SetDigits(0);
-    for (int digits = 1; digits <= kMaxDigits; ++digits) {
-        char label[8];
-        std::snprintf(label, sizeof(label), "%d", digits);
-        if (panel.flow.Chip("digits", label, configuration_.digits == digits)) SetDigits(digits);
-    }
-    panel.EndGroup();
-    if (configuration_.subject != Subject::Arithmetic) panel.Note(Text(T_DigitsNote));
-    panel.End();
 
-    // How an answer is judged.
-    panel.Begin(Text(T_CardAnswering));
-    panel.Group(Text(T_Judge));
-    if (panel.flow.Chip("judge", Text(T_AutoJudge), autoJudge_)) SetAutoJudge(true);
-    if (panel.flow.Chip("judge", Text(T_EnterSubmit), !autoJudge_)) SetAutoJudge(false);
-    panel.EndGroup();
-    panel.Group(Text(T_Replay));
-    if (panel.flow.Chip("replay", Text(T_On), replayEnabled_)) SetReplay(true);
-    if (panel.flow.Chip("replay", Text(T_Off), !replayEnabled_)) SetReplay(false);
-    panel.EndGroup();
-    panel.Note(Text(T_ReplayHint));
-    panel.End();
+    // How an answer is judged, and what happens to a missed question.
+    begin(Text(T_CardAnswering));
+    if (flow.Chip("judge", Text(T_AutoJudge), autoJudge_)) SetAutoJudge(!autoJudge_);
+    if (flow.Chip("replay", Text(T_Replay), replayEnabled_)) SetReplay(!replayEnabled_);
+    end();
 
-    ImGui::TextDisabled("%s", Text(T_AppliesNext));
+    ImGui::TextDisabled("%s", Text(T_TrainingHint));
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
 }
 
 void App::RenderSettingsAccount(Panel& panel) {
@@ -1005,6 +1116,12 @@ void App::RenderSettingsAccount(Panel& panel) {
         line(text);
     }
     if (nextTitle <= 0 && nextAccent < 0) line(Text(T_AllRewards));
+    // The whole record of this account, as a table to keep.
+    ImGui::SetCursorPos(ImVec2(panel.left + panel.padX, ImGui::GetCursorPosY() + 8.0f * s));
+    if (ImGui::Button(Text(T_Export))) ExportActiveAccount();
+    ImGui::SameLine();
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 6.0f * s);
+    ImGui::TextDisabled("%s", Text(T_ExportHint));
     panel.End();
 
     // A copy: switching or removing an account replaces the list while it is
@@ -1127,40 +1244,41 @@ void App::RenderPractice(const Layout& layout) {
     const float centerX = origin.x + layout.left + layout.width * 0.5f;
     const float centerY = origin.y + layout.top + (layout.bottom - layout.top) * 0.47f;
 
-    // Subject bar: one click changes the subject, no settings needed.
+    // The way to the training settings, at the corner of the stage. They open
+    // beside the question, so nothing has to be left to change something.
     {
         const float captionSize = fonts_.caption->FontSize;
-        const float barHeight = 28.0f * s;
-        const float barTop = origin.y + (kHeaderHeight + 8.0f) * s;
-        const float barGap = 4.0f * s;
-        float widths[kSubjectCount + 1];
-        float total = 0.0f;
-        for (int index = 0; index <= kSubjectCount; ++index) {
-            widths[index] = TextWidth(fonts_.caption, captionSize, SubjectName(static_cast<Subject>(index)))
-                + 22.0f * s;
-            total += widths[index] + (index > 0 ? barGap : 0.0f);
-        }
-        float x = centerX - total * 0.5f;
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
-            ImVec2(0.0f, (barHeight - captionSize * 1.36f) * 0.5f));
-        for (int index = 0; index <= kSubjectCount; ++index) {
-            const auto subject = static_cast<Subject>(index);
-            const bool selected = configuration_.subject == subject;
-            ImGui::PushID("subjectBar");
-            ImGui::PushStyleColor(ImGuiCol_Button, selected ? palette_.accentSoft : ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                selected ? palette_.accentSoft : palette_.surfaceHover);
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette_.accentSoft);
-            ImGui::PushStyleColor(ImGuiCol_Text, selected ? palette_.accent : palette_.muted);
-            ImGui::SetCursorScreenPos(ImVec2(x, barTop));
-            if (ImGui::Button(SubjectName(subject), ImVec2(widths[index], barHeight))) {
-                SetSubject(subject);
-            }
-            ImGui::PopStyleColor(4);
-            ImGui::PopID();
-            x += widths[index] + barGap;
-        }
+        const char* label = Text(T_TrainingSettings);
+        const float labelWidth = TextWidth(fonts_.caption, captionSize, label);
+        const float boxHeight = 26.0f * s;
+        const float boxWidth = labelWidth + 36.0f * s;
+        const float x = origin.x + layout.left + layout.width - boxWidth;
+        const float y = origin.y + layout.top - 6.0f * s;
+        const ImVec4 color = trainingPanel_ ? palette_.accent : palette_.muted;
+        ImGui::SetCursorScreenPos(ImVec2(x, y));
+        ImGui::PushStyleColor(ImGuiCol_Button,
+            trainingPanel_ ? palette_.accentSoft : ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette_.surfaceHover);
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette_.accentSoft);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
+        const bool clicked = ImGui::Button("##training", ImVec2(boxWidth, boxHeight));
+        const ImVec2 boxMin = ImGui::GetItemRectMin();
         ImGui::PopStyleVar();
+        ImGui::PopStyleColor(3);
+        const float textTop = boxMin.y + (boxHeight - captionSize * 1.36f) * 0.5f;
+        draw->AddText(fonts_.caption, captionSize, ImVec2(boxMin.x + 10.0f * s, textTop), Rgba(color), label);
+        // An arrow that points to where the panel opens.
+        const float arrowX = boxMin.x + 10.0f * s + labelWidth + 8.0f * s;
+        const float arrowY = boxMin.y + boxHeight * 0.5f;
+        if (trainingPanel_) {
+            draw->AddTriangleFilled(ImVec2(arrowX + 6.0f * s, arrowY - 4.0f * s),
+                ImVec2(arrowX + 6.0f * s, arrowY + 4.0f * s), ImVec2(arrowX, arrowY), Rgba(color));
+        } else {
+            draw->AddTriangleFilled(ImVec2(arrowX, arrowY - 4.0f * s),
+                ImVec2(arrowX, arrowY + 4.0f * s), ImVec2(arrowX + 6.0f * s, arrowY), Rgba(color));
+        }
+        if (clicked) trainingPanel_ = !trainingPanel_;
+        trainingToggleCenter_ = ImVec2(boxMin.x + boxWidth * 0.5f, boxMin.y + boxHeight * 0.5f);
     }
 
     // The question is one line and the answer box sits centred underneath it,
@@ -1184,13 +1302,17 @@ void App::RenderPractice(const Layout& layout) {
     const float ratio = size / baseSize;
     const float answerRatio = answerSize / (kHeroSize * s);
     const float expressionWidth = metrics.expressionWidth * ratio;
-    const float slotWidth = metrics.slotWidth;
+    // The box is sized for the answer, and grows when more is typed than
+    // that: nothing typed is ever hidden outside it.
+    const float slotWidth = std::max(metrics.slotWidth,
+        TextWidth(fonts_.hero, answerSize, answerBuffer_) + metrics.padX * 2.0f);
     const float padX = metrics.padX;
     const float padY = metrics.padY;
     const float ascent = fonts_.hero->Ascent * ratio;
-    const float descent = fonts_.hero->Descent * ratio;
+    // ImFont::Descent is negative: the distance below the baseline is its size.
+    const float descent = std::fabs(fonts_.hero->Descent) * ratio;
     const float answerAscent = fonts_.hero->Ascent * answerRatio;
-    const float answerDescent = fonts_.hero->Descent * answerRatio;
+    const float answerDescent = std::fabs(fonts_.hero->Descent) * answerRatio;
     const float slotHeight = answerAscent + answerDescent + padY * 2.0f;
     const float blockHeight = ascent + descent + kHeroGap * s + slotHeight;
     const float blockTop = centerY - blockHeight * 0.5f;
@@ -1302,17 +1424,49 @@ void App::RenderPractice(const Layout& layout) {
     }
     draw->PopClipRect();
 
-    // Context line: what is being practised.
+    // Context line: what is being practised. It also opens the training
+    // settings, where all of it can be changed.
     const float bodySize = fonts_.body->FontSize;
     const float bodyLine = bodySize * 1.36f;
     const float contextTop = heroTop - 14.0f * s - bodyLine + lift;
-    DrawCentered(draw, fonts_.body, bodySize, centerX, contextTop, Rgba(palette_.inkSoft, enter),
-        cachedContext_.c_str());
+    const float contextWidth = TextWidth(fonts_.body, bodySize, cachedContext_.c_str());
+    ImGui::SetCursorScreenPos(ImVec2(centerX - contextWidth * 0.5f - 8.0f * s, contextTop - 2.0f * s));
+    const bool contextClicked = ImGui::InvisibleButton("##context", ImVec2(contextWidth + 16.0f * s, bodyLine + 4.0f * s));
+    const bool contextHovered = ImGui::IsItemHovered();
+    DrawCentered(draw, fonts_.body, bodySize, centerX, contextTop,
+        Rgba(contextHovered ? palette_.accent : palette_.inkSoft, enter), cachedContext_.c_str());
+    if (contextClicked) trainingPanel_ = true;
+
+    // Passing over a question that is not known: it comes back a few
+    // questions later, and nothing is counted.
+    {
+        const float captionSize = fonts_.caption->FontSize;
+        const char* label = Text(T_Skip);
+        const float boxWidth = TextWidth(fonts_.caption, captionSize, label) + 20.0f * s;
+        const float boxHeight = 28.0f * s;
+        const float right = origin.x + layout.left + layout.width;
+        const float x = std::min(slotMax.x + 12.0f * s, right - boxWidth);
+        const float y = slotMin.y + (slotMax.y - slotMin.y - boxHeight) * 0.5f + lift;
+        ImGui::SetCursorScreenPos(ImVec2(x, y));
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, WithAlpha(palette_.surfaceHover, enter));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, WithAlpha(palette_.accentSoft, enter));
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
+        const bool clicked = ImGui::Button("##skip", ImVec2(boxWidth, boxHeight));
+        const ImVec2 boxMin = ImGui::GetItemRectMin();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor(3);
+        draw->AddText(fonts_.caption, captionSize,
+            ImVec2(boxMin.x + 10.0f * s, boxMin.y + (boxHeight - captionSize * 1.36f) * 0.5f),
+            Rgba(ImGui::IsItemHovered() ? palette_.ink : palette_.muted, enter), label);
+        if (clicked) skipRequested_ = true;
+        skipCenter_ = ImVec2(boxMin.x + boxWidth * 0.5f, boxMin.y + boxHeight * 0.5f);
+    }
 
     // Text effects. Praise sits right above the context line, feedback below
     // the answer box. A level up is the bigger news: it takes the place of
     // the praise for a moment, with a second line saying what the level
-    // brought. The stack never climbs into the subject bar.
+    // brought. The stack never climbs into the header.
     const float headingSize = fonts_.heading->FontSize;
     if (banner_.Visible(now_)) {
         const float stageTop = origin.y + layout.top;
@@ -1336,6 +1490,7 @@ void App::RenderPractice(const Layout& layout) {
         }
     }
 
+    const int answeredBefore = session_.answered();
     const bool enterPressed = enterRequested_;
     enterRequested_ = false;
     if (clearRequested_) {
@@ -1356,6 +1511,12 @@ void App::RenderPractice(const Layout& layout) {
                 }
             }
         }
+    }
+    // Tab or the button passes over the question. One that was answered in
+    // this very frame is not the one to pass over.
+    if (skipRequested_) {
+        skipRequested_ = false;
+        if (session_.answered() == answeredBefore) SkipCurrentQuestion();
     }
 
     ImGui::SetCursorScreenPos(ImVec2(origin.x + layout.left, origin.y + layout.bottom));
@@ -1421,12 +1582,6 @@ void App::RenderFooter(const Layout& layout) {
         std::snprintf(buffer, sizeof(buffer), Text(T_FooterToNext), level.nextLevelXp - profile_.totalXp);
     }
     rightPiece(buffer, palette_.muted);
-    const int days = ActiveDays();
-    if (days >= 2) {
-        rightPiece(Text(T_Dot), palette_.faint);
-        std::snprintf(buffer, sizeof(buffer), Text(T_DayStreak), days);
-        rightPiece(buffer, palette_.inkSoft);
-    }
 }
 
 App::HeroMetrics App::MeasureHero(const std::string& expression, const std::string& answer) const {
@@ -1440,11 +1595,6 @@ App::HeroMetrics App::MeasureHero(const std::string& expression, const std::stri
         TextWidth(fonts_.hero, answerSize, "00"));
     metrics.slotWidth = answerWidth + metrics.padX * 2.0f;
     return metrics;
-}
-
-// Days with practice so far. It never resets: a missed day costs nothing.
-int App::ActiveDays() const {
-    return totalDaysBase_ + (totalDaysBase_ == 0 && session_.answered() > 0 ? 1 : 0);
 }
 
 void App::ClearAnswer() {
@@ -1616,6 +1766,62 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
     }
 }
 
+// The question was not known. It is passed over without being counted: no
+// experience is lost, the streak stays, and it comes back a few questions
+// later. The record keeps the fact, so history and statistics can show it.
+void App::SkipCurrentQuestion() {
+    Attempt attempt;
+    attempt.question = session_.currentQuestion();
+    attempt.firstTry = attempt.question.retryCount == 0;
+    attempt.retryCount = attempt.question.retryCount;
+    attempt.skipped = true;
+    attempt.elapsedSeconds = questionElapsed_;
+    attempt.eventId = ++attemptEventId_;
+    if (!session_.Skip()) return;
+
+    RetryPendingAttempts();
+    if (!database_.SaveAttempt(attempt, 0, session_.streak())) {
+        pendingAttempts_.push_back(attempt);
+        ShowToast(Text(T_SaveFailed), 6.0, true);
+    }
+    questionElapsed_ = 0.0;
+    lastInputAt_ = now_;
+    questionShownAt_ = now_;
+    questionCacheValid_ = false;
+    wrongHeld_ = false;
+    swapExpression_.clear();
+    ClearAnswer();
+    focusAnswer_ = true;
+    feedback_.Show({ { Text(T_Skipped), fonts_.body, fonts_.body->FontSize, palette_.muted } },
+        now_, 0.08f, 0.4f, 0.2f, 6.0f * uiScale_, 0.0f, false);
+}
+
+// Writes everything the account in use has answered to a CSV file next to
+// the database, so the record can be kept or opened in a spreadsheet.
+void App::ExportActiveAccount() {
+    std::tm local{};
+    const std::time_t now = std::time(nullptr);
+#if defined(_MSC_VER)
+    localtime_s(&local, &now);
+#else
+    local = *std::localtime(&now);
+#endif
+    char stamp[32];
+    std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &local);
+    const std::filesystem::path directory = std::filesystem::path(databasePath_).parent_path();
+    const std::string name = "simplemath-account" + std::to_string(database_.ActiveProfile())
+        + "-" + stamp + ".csv";
+    lastExportPath_ = (directory / name).string();
+    int count = 0;
+    if (!database_.ExportAttempts(lastExportPath_, count)) {
+        ShowToast(Text(T_ExportFailed), 3.0, true);
+        return;
+    }
+    char message[192];
+    std::snprintf(message, sizeof(message), Text(T_Exported), count, name.c_str());
+    ShowToast(message, 4.0);
+}
+
 void App::SaveActiveSession() {
     if (savedAttempts_ <= 0) return;
     SessionSummary summary = session_.Summary(SteadySeconds() - sessionStartedAt_);
@@ -1672,22 +1878,36 @@ void App::Navigate(Page page) {
     }
 }
 
-// What is practised: a subject with whatever topics it had chosen. The
-// question on the practice page is replaced at once, so a change is seen
-// without answering a question that is no longer wanted.
-void App::SetSubject(Subject subject) {
-    if (subject == configuration_.subject) return;
-    configuration_.subject = subject;
-    configuration_.topics = LoadTopics(subject);
-    database_.SetProfileSetting("subject", static_cast<int>(subject));
-    ApplyTopicChange();
+// What is practised. The question on the practice page is replaced at once,
+// so a change is seen without answering a question that is no longer wanted.
+void App::SetSubjectMask(int mask) {
+    const int all = (1 << (kSubjectCount + 1)) - 2;
+    mask &= all;
+    // Everything chosen is the same as "all".
+    if (mask == all) mask = 0;
+    if (mask == configuration_.subjectMask) return;
+    configuration_.subjectMask = mask;
+    configuration_.subject = SubjectOfMask(mask);
+    configuration_.topics = configuration_.subject == Subject::Mixed
+        ? std::vector<int>{} : LoadTopics(configuration_.subject);
+    database_.SetProfileSetting("subjects", mask);
+    ApplyQuestionChange();
+}
+
+void App::ToggleSubject(int subject) {
+    const int all = (1 << (kSubjectCount + 1)) - 2;
+    int mask = configuration_.subjectMask == 0 ? all : configuration_.subjectMask;
+    mask ^= 1 << subject;
+    // Nothing chosen is the same as everything.
+    if ((mask & all) == 0) mask = 0;
+    SetSubjectMask(mask);
 }
 
 void App::SetTopics(std::vector<int> topics) {
     if (configuration_.subject == Subject::Mixed) return;
     configuration_.topics = std::move(topics);
     SaveTopics();
-    ApplyTopicChange();
+    ApplyQuestionChange();
 }
 
 void App::ToggleTopic(int topic) {
@@ -1702,12 +1922,24 @@ void App::ToggleTopic(int topic) {
         if (static_cast<int>(topics.size()) >= TopicChoiceCount(configuration_.subject)) topics.clear();
     }
     SaveTopics();
-    ApplyTopicChange();
+    ApplyQuestionChange();
 }
 
-void App::ApplyTopicChange() {
-    session_.SetTopics(configuration_.subject, configuration_.topics);
-    session_.Skip();
+void App::SetTerms(int terms) {
+    terms = std::clamp(terms, 0, kMaxTerms);
+    if (terms == configuration_.terms) return;
+    configuration_.terms = terms;
+    session_.SetTerms(terms);
+    database_.SetProfileSetting("terms", terms);
+    ApplyQuestionChange();
+}
+
+// A new question in place of the one on screen, without counting anything:
+// what is practised has changed, and the old question would never be asked.
+void App::ApplyQuestionChange() {
+    session_.SetSubjects(configuration_.subjectMask);
+    session_.SetTopics(configuration_.topics);
+    session_.Replace();
     questionElapsed_ = 0.0;
     questionShownAt_ = now_;
     questionCacheValid_ = false;
@@ -1718,11 +1950,11 @@ void App::ApplyTopicChange() {
 }
 
 void App::SetOperation(Operation operation) {
-    if (operation == Operation::Mixed) {
-        SetTopics({});
-    } else {
-        SetTopics({ static_cast<int>(operation) });
+    if (configuration_.subject != Subject::Arithmetic) {
+        SetSubjectMask(1 << static_cast<int>(Subject::Arithmetic));
     }
+    SetTopics(operation == Operation::Mixed
+        ? std::vector<int>{} : std::vector<int>{ static_cast<int>(operation) });
 }
 
 void App::SaveSkills() {
@@ -1739,24 +1971,22 @@ void App::SetReplay(bool enabled) {
     database_.SetProfileSetting("replay", enabled ? 1 : 0);
 }
 
-void App::SetDifficulty(int difficulty) {
+// How hard. A slider being dragged changes the setting many times a second:
+// it is stored, and the question follows, when the slider is let go.
+void App::SetDifficulty(int difficulty, bool persist) {
     configuration_.difficulty = std::clamp(difficulty, 1, kMaxDifficulty);
     configuration_.digits = 0;
     configuration_.mode = TrainingMode::Fixed;
     session_.SetDifficulty(configuration_.difficulty);
-    database_.SetProfileSetting("difficulty", configuration_.difficulty);
-    database_.SetProfileSetting("digits", 0);
-    database_.SetProfileSetting("adaptive", 0);
+    if (persist) SaveDifficulty();
 }
 
-void App::SetDigits(int digits) {
+void App::SetDigits(int digits, bool persist) {
     configuration_.digits = std::clamp(digits, 0, kMaxDigits);
     if (configuration_.digits > 0) configuration_.mode = TrainingMode::Fixed;
     session_.SetDigits(configuration_.digits);
     configuration_.difficulty = session_.settings().difficulty;
-    database_.SetProfileSetting("digits", configuration_.digits);
-    database_.SetProfileSetting("difficulty", configuration_.difficulty);
-    if (configuration_.digits > 0) database_.SetProfileSetting("adaptive", 0);
+    if (persist) SaveDifficulty();
 }
 
 void App::SetAdaptive(bool enabled) {
@@ -1767,8 +1997,7 @@ void App::SetAdaptive(bool enabled) {
     } else {
         session_.SetDifficulty(configuration_.difficulty);
     }
-    database_.SetProfileSetting("digits", configuration_.digits);
-    database_.SetProfileSetting("adaptive", enabled ? 1 : 0);
+    SaveDifficulty();
 }
 
 void App::SetAutoJudge(bool enabled) {
@@ -1918,6 +2147,13 @@ void App::RenderStatistics(const Layout& layout) {
     tiles[0].label = Text(T_TotalAnswered);
     std::snprintf(tiles[0].value, sizeof(tiles[0].value), "%d", statistics_.totalAnswered);
     std::snprintf(tiles[0].sub, sizeof(tiles[0].sub), Text(T_FooterToday), statistics_.todayAnswered);
+    if (statistics_.totalSkipped > 0) {
+        // Questions passed over are shown beside the count, never in it.
+        char skipped[48];
+        std::snprintf(skipped, sizeof(skipped), Text(T_SkippedCount), statistics_.totalSkipped);
+        const std::string line = std::string(tiles[0].sub) + " " + Text(T_Dot) + " " + skipped;
+        std::snprintf(tiles[0].sub, sizeof(tiles[0].sub), "%s", line.c_str());
+    }
     tiles[1].label = Text(T_FirstTryRate);
     if (statistics_.firstSubmissions > 0) {
         std::snprintf(tiles[1].value, sizeof(tiles[1].value), "%.0f%%",
@@ -2166,7 +2402,7 @@ void App::RenderHistory(const Layout& layout) {
         }
     }
     if (historyTopic_ >= static_cast<int>(topicIds.size())) historyTopic_ = 0;
-    const char* const results[] = { Text(T_AllResults), Text(T_Correct), Text(T_Wrong) };
+    const char* const results[] = { Text(T_AllResults), Text(T_Correct), Text(T_Wrong), Text(T_FilterSkipped) };
     const char* const ranges[] = { Text(T_AllTime), Text(T_Last7), Text(T_Last30) };
 
     ImGui::SetNextItemWidth(130.0f * s);
@@ -2182,15 +2418,17 @@ void App::RenderHistory(const Layout& layout) {
     }
     ImGui::SameLine();
     ImGui::SetNextItemWidth(120.0f * s);
-    if (ImGui::Combo("##historyResult", &historyResult_, results, 3)) RefreshHistory();
+    if (ImGui::Combo("##historyResult", &historyResult_, results, 4)) RefreshHistory();
     ImGui::SameLine();
     ImGui::SetNextItemWidth(130.0f * s);
     if (ImGui::Combo("##historyRange", &historyRange_, ranges, 3)) RefreshHistory();
     const auto matches = [&](const AttemptRecord& record) {
         if (historySubject_ > 0 && static_cast<int>(record.question.subject) != historySubject_) return false;
         if (historyTopic_ > 0 && record.question.topic != topicIds[historyTopic_]) return false;
-        if (historyResult_ == 1 && !record.correct) return false;
-        if (historyResult_ == 2 && record.correct) return false;
+        // A question that was passed over is neither right nor wrong.
+        if (historyResult_ == 1 && (!record.correct || record.skipped)) return false;
+        if (historyResult_ == 2 && (record.correct || record.skipped)) return false;
+        if (historyResult_ == 3 && !record.skipped) return false;
         return true;
     };
     int visible = 0;
@@ -2219,10 +2457,16 @@ void App::RenderHistory(const Layout& layout) {
             ImGui::TableNextColumn(); ImGui::TextUnformatted(record.displayExpression.c_str());
             ImGui::TableNextColumn();
             ImGui::TextUnformatted(TopicLabel(record.question.subject, record.question.topic).c_str());
-            ImGui::TableNextColumn(); ImGui::TextUnformatted(NumberText(record.givenAnswer).c_str());
             ImGui::TableNextColumn();
-            ImGui::TextColored(record.correct ? palette_.correct : palette_.wrong, "%s",
-                record.correct ? Text(T_Correct) : Text(T_Wrong));
+            if (record.skipped) ImGui::TextDisabled("%s", Text(T_Dash));
+            else ImGui::TextUnformatted(NumberText(record.givenAnswer).c_str());
+            ImGui::TableNextColumn();
+            if (record.skipped) {
+                ImGui::TextColored(palette_.muted, "%s", Text(T_FilterSkipped));
+            } else {
+                ImGui::TextColored(record.correct ? palette_.correct : palette_.wrong, "%s",
+                    record.correct ? Text(T_Correct) : Text(T_Wrong));
+            }
             ImGui::TableNextColumn(); ImGui::Text("%s", record.firstTry ? Text(T_Yes) : Text(T_No));
             ImGui::TableNextColumn(); ImGui::Text(Text(T_Seconds), record.elapsedSeconds);
             ImGui::TableNextColumn(); ImGui::Text("%+d", record.xpEarned);

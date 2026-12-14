@@ -13,7 +13,8 @@ namespace smm {
 
 constexpr int kMaxDifficulty = 10;
 constexpr int kMaxDigits = 6;
-constexpr int kOperationCount = 9;             // concrete operations, from Addition to Circle
+constexpr int kMaxTerms = 6;                   // most operands a chain can have
+constexpr int kOperationCount = 10;            // concrete operations, from Addition to Cube
 constexpr double kAnswerTolerance = 0.01;      // accepted error for answers that are not whole numbers
 
 enum class Operation {
@@ -26,7 +27,8 @@ enum class Operation {
     SquareRoot = 6,
     Percentage = 7,
     Sequence = 8, // several terms, for example 3 + 5 - 8 + 9
-    Circle = 9    // circumference or area with pi
+    Circle = 9,   // circumference or area with pi
+    Cube = 10
 };
 
 enum class TrainingMode {
@@ -47,6 +49,13 @@ struct TrainingSettings {
     // with it, so several operations or several topics can be practised
     // together while everything else stays as it was.
     std::vector<int> topics;
+    // The subjects mixed practice draws from: bit i is subject i, 0 means
+    // every subject. One subject in the mask is that subject on its own.
+    int subjectMask = 0;
+    // How many operands a question has: 0 leaves it to the kind of question
+    // (two for the four rules, three to six for multi-step ones), 2..kMaxTerms
+    // asks for exactly that many wherever a chain makes sense.
+    int terms = 0;
     TrainingMode mode = TrainingMode::Practice;
     int difficulty = 1;
     int digits = 0; // 0 follows the difficulty ladder
@@ -89,10 +98,11 @@ public:
     QuestionGenerator();
     explicit QuestionGenerator(unsigned int seed);
 
-    // Arithmetic. digits = 0 picks the size from the difficulty ladder.
-    Question Generate(Operation operation, int difficulty, int digits = 0);
+    // Arithmetic. digits = 0 picks the size from the difficulty ladder; terms
+    // is the number of operands (0 = whatever the kind of question uses).
+    Question Generate(Operation operation, int difficulty, int digits = 0, int terms = 0);
     // One question of a subject; topic 0 lets the generator choose.
-    Question Generate(Subject subject, int topic, int difficulty, int digits = 0);
+    Question Generate(Subject subject, int topic, int difficulty, int digits = 0, int terms = 0);
     std::mt19937& random() { return random_; }
 
 private:
@@ -104,6 +114,9 @@ struct Attempt {
     double givenAnswer = 0.0;
     bool correct = false;
     bool firstTry = false;
+    // The question was not known and was passed over: it is neither right nor
+    // wrong, costs nothing and comes back a few questions later.
+    bool skipped = false;
     long long eventId = 0;
     int retryCount = 0;
     double elapsedSeconds = 0.0;
@@ -141,11 +154,22 @@ public:
     void SetSubject(Subject subject, int topic);
     // Several topics at once; an empty list means every topic of the subject.
     void SetTopics(Subject subject, std::vector<int> topics);
+    // Topics of the subject the pool holds; they make the pool that subject.
+    void SetTopics(std::vector<int> topics);
+    // The subjects to practise: bit i is subject i, 0 means all of them.
+    void SetSubjects(int mask);
+    // How many operands a question has; 0 leaves it to the kind of question.
+    void SetTerms(int terms);
     void SetOperation(Operation operation);
-    // Replaces the current question with the next one, whatever state the
-    // current one is in. Changing what is practised uses this: the question on
-    // screen would never be asked again.
-    void Skip();
+    // A new question in place of the current one, whatever state it is in.
+    // Changing what is practised uses this: the question on screen would
+    // never be asked again.
+    void Replace();
+    // The current question was not known: it comes back a few questions
+    // later, and nothing is counted against the player.
+    bool Skip();
+    // Questions passed over in this session.
+    int skipped() const { return skipped_; }
     void SetDifficulty(int difficulty);
     void SetDigits(int digits);
     void EnableAdaptive();
@@ -198,6 +222,7 @@ private:
     int answered_ = 0;
     int correct_ = 0;
     int retries_ = 0;
+    int skipped_ = 0;
     int streak_ = 0;
     int bestStreak_ = 0;
     int lives_ = 3;

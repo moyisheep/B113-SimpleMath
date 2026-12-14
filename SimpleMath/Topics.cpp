@@ -1056,16 +1056,32 @@ Subject TopicSubject(int id) {
     return info ? info->subject : Subject::Arithmetic;
 }
 
-Subject PickSubject(Subject subject, std::mt19937& random) {
+Subject PickSubject(Subject subject, std::mt19937& random, int mask) {
     if (subject != Subject::Mixed) return subject;
     int total = 0;
-    for (int index = 1; index <= kSubjectCount; ++index) total += kSubjectWeight[index];
+    for (int index = 1; index <= kSubjectCount; ++index) {
+        if (mask != 0 && (mask & (1 << index)) == 0) continue;
+        total += kSubjectWeight[index];
+    }
+    if (total <= 0) return Subject::Arithmetic;
     int ticket = Int(random, 1, total);
     for (int index = 1; index <= kSubjectCount; ++index) {
+        if (mask != 0 && (mask & (1 << index)) == 0) continue;
         ticket -= kSubjectWeight[index];
         if (ticket <= 0) return static_cast<Subject>(index);
     }
     return Subject::Arithmetic;
+}
+
+Subject SubjectOfMask(int mask) {
+    int only = 0;
+    int count = 0;
+    for (int index = 1; index <= kSubjectCount; ++index) {
+        if ((mask & (1 << index)) == 0) continue;
+        only = index;
+        ++count;
+    }
+    return count == 1 ? static_cast<Subject>(only) : Subject::Mixed;
 }
 
 void GenerateTopic(Subject subject, int topic, int difficulty, std::mt19937& random, Question& question) {

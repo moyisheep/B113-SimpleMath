@@ -115,6 +115,49 @@ void BiasedDifference(std::mt19937& random, int digits, double bias, int& first,
     first = second + result;
 }
 
+// A chain of one operation with `wanted` operands, such as 3 + 4 + 5. The
+// answer is a whole number that stays small enough to type.
+void BuildChain(std::mt19937& random, Operation operation, int size, double bias, int wanted, Question& question) {
+    const int count = std::max(2, std::min(kMaxTerms, wanted));
+    const char symbol = operation == Operation::Addition ? '+' : (operation == Operation::Subtraction ? '-' : '*');
+    std::vector<int> terms;
+    long long total = 0;
+    if (operation == Operation::Multiplication) {
+        // Long products are nobody's idea of mental arithmetic: the first
+        // factor carries the size, the rest stay short.
+        const int low = size == 1 ? 2 : 1;
+        terms.push_back(BiasedNumber(random, count <= 3 ? std::min(size, 3) : std::min(size, 2), bias, low));
+        for (int index = 1; index < count; ++index) {
+            terms.push_back(BiasedNumber(random, count <= 3 ? std::max(1, std::min(size, 2)) : 1, bias, low));
+        }
+        total = 1;
+        for (int term : terms) total *= term;
+    } else if (operation == Operation::Addition) {
+        const int digits = std::max(1, size - (count > 3 ? 1 : 0));
+        for (int index = 0; index < count; ++index) terms.push_back(BiasedNumber(random, digits, bias, 1));
+        for (int term : terms) total += term;
+    } else {
+        // a - b - c - ... never goes below zero: the first term covers the
+        // others plus the result.
+        const int digits = std::max(1, size - (count > 3 ? 1 : 0));
+        long long rest = 0;
+        for (int index = 1; index < count; ++index) {
+            const int term = BiasedNumber(random, digits, bias, 1);
+            terms.push_back(term);
+            rest += term;
+        }
+        const int result = BiasedNumber(random, digits, bias, 1);
+        total = result;
+        terms.insert(terms.begin(), static_cast<int>(rest + result));
+    }
+    question.terms = terms;
+    question.operators.assign(static_cast<std::size_t>(count - 1), symbol);
+    question.left = terms.front();
+    question.right = terms.size() > 1 ? terms[1] : 0;
+    question.answer = static_cast<double>(total);
+    question.exact = true;
+}
+
 } // namespace
 
 // Pi to the precision a double holds.
@@ -148,6 +191,7 @@ const char* OperationSymbol(Operation operation) {
     case Operation::Multiplication: return u8"×";
     case Operation::Division: return u8"÷";
     case Operation::Square: return u8"²";
+    case Operation::Cube: return u8"³";
     case Operation::SquareRoot: return u8"√";
     case Operation::Percentage: return "%";
     default: return "?";
@@ -184,15 +228,8 @@ const char* Question::Title() const {
 std::string Question::Expression() const {
     if (!prompt.empty()) return prompt;
     if (operation == Operation::Sequence && terms.empty()) return std::to_string(left);
-    if (operation == Operation::Square) return std::to_string(left) + u8"²";
-    if (operation == Operation::SquareRoot) return u8"√" + std::to_string(left);
-    if (operation == Operation::Percentage) {
-        return std::to_string(left) + "% × " + std::to_string(right);
-    }
-    if (operation == Operation::Circle) {
-        return right == 1 ? u8"π × " + std::to_string(left) + u8"²" : u8"π × " + std::to_string(left);
-    }
-    if (operation == Operation::Sequence) {
+    // A chain of operands, whatever the operation: 3 + 4 + 5, 20 − 6 − 5.
+    if (!terms.empty()) {
         std::string text = std::to_string(terms.front());
         for (std::size_t index = 0; index < operators.size() && index + 1 < terms.size(); ++index) {
             const char symbol = operators[index];
@@ -201,10 +238,19 @@ std::string Question::Expression() const {
         }
         return text;
     }
+    if (operation == Operation::Square) return std::to_string(left) + u8"²";
+    if (operation == Operation::Cube) return std::to_string(left) + u8"³";
+    if (operation == Operation::SquareRoot) return u8"√" + std::to_string(left);
+    if (operation == Operation::Percentage) {
+        return std::to_string(left) + "% × " + std::to_string(right);
+    }
+    if (operation == Operation::Circle) {
+        return right == 1 ? u8"π × " + std::to_string(left) + u8"²" : u8"π × " + std::to_string(left);
+    }
     return std::to_string(left) + " " + OperationSymbol(operation) + " " + std::to_string(right);
 }
 
-Question QuestionGenerator::Generate(Operation operation, int difficulty, int digits) {
+Question QuestionGenerator::Generate(Operation operation, int difficulty, int digits, int wanted) {
     difficulty = ClampDifficulty(difficulty);
     if (operation == Operation::Mixed) {
         operation = static_cast<Operation>(RandomInt(random_, 1, kOperationCount));
@@ -220,6 +266,13 @@ Question QuestionGenerator::Generate(Operation operation, int difficulty, int di
     // A fixed digit count is a difficulty of its own.
     question.difficulty = digits > 0 ? DifficultyForDigits(size) : difficulty;
     question.digits = size;
+
+    // The same operation several times over: 3 + 4 + 5.
+    if (wanted >= 3 && (operation == Operation::Addition || operation == Operation::Subtraction
+        || operation == Operation::Multiplication)) {
+        BuildChain(random_, operation, size, bias, wanted, question);
+        return question;
+    }
 
     switch (operation) {
     case Operation::Addition:
@@ -310,8 +363,8 @@ Question QuestionGenerator::Generate(Operation operation, int difficulty, int di
         return question;
     }
     case Operation::Sequence: {
-        const int count = 3 + (difficulty >= 3 ? 1 : 0) + (difficulty >= 6 ? 1 : 0)
-            + (difficulty >= 9 ? 1 : 0);
+        const int count = wanted > 0 ? std::max(2, std::min(kMaxTerms, wanted))
+            : 3 + (difficulty >= 3 ? 1 : 0) + (difficulty >= 6 ? 1 : 0) + (difficulty >= 9 ? 1 : 0);
         const int termDigits = std::max(1, size - 1);
         const bool allowMultiply = difficulty >= 5;
         for (int attempt = 0; attempt < 60; ++attempt) {
@@ -370,16 +423,20 @@ Question QuestionGenerator::Generate(Operation operation, int difficulty, int di
         question.exact = false;
         return question;
     }
+    case Operation::Cube:
+        question.left = BiasedNumber(random_, size, bias, size == 1 ? 2 : 1);
+        question.answer = static_cast<double>(question.left) * question.left * question.left;
+        return question;
     default:
         return question;
     }
 }
 
-Question QuestionGenerator::Generate(Subject subject, int topic, int difficulty, int digits) {
+Question QuestionGenerator::Generate(Subject subject, int topic, int difficulty, int digits, int wanted) {
     if (subject == Subject::Arithmetic) {
         const Operation operation = topic >= 1 && topic <= kOperationCount
             ? static_cast<Operation>(topic) : Operation::Mixed;
-        return Generate(operation, difficulty, digits);
+        return Generate(operation, difficulty, digits, wanted);
     }
     Question question;
     GenerateTopic(subject, topic, difficulty, random_, question);
@@ -393,9 +450,12 @@ void TrainingSession::Reset(const TrainingSettings& settings) {
     settings_.questionCount = std::max(1, settings_.questionCount);
     settings_.sprintSeconds = std::max(10, settings_.sprintSeconds);
     settings_.topics = KnownTopics(settings.topics);
+    settings_.subjectMask = settings.subjectMask;
+    settings_.terms = std::max(0, std::min(kMaxTerms, settings.terms));
     // A chosen topic brings its subject with it: an arithmetic operation was
-    // chosen, or a topic of another subject.
-    if (!settings_.topics.empty()) settings_.subject = TopicSubject(settings_.topics.front());
+    // chosen, or a topic of another subject. Otherwise the pool decides.
+    settings_.subject = settings_.topics.empty() ? SubjectOfMask(settings_.subjectMask)
+        : TopicSubject(settings_.topics.front());
     attempts_.clear();
     replay_.clear();
     previousPrompt_.clear();
@@ -412,6 +472,7 @@ void TrainingSession::Reset(const TrainingSettings& settings) {
     answered_ = 0;
     correct_ = 0;
     retries_ = 0;
+    skipped_ = 0;
     streak_ = 0;
     bestStreak_ = 0;
     lives_ = 3;
@@ -436,7 +497,7 @@ void TrainingSession::GenerateNext() {
             static_cast<int>(settings_.topics.size()) - 1)];
         subject = TopicSubject(topic);
     } else if (subject == Subject::Mixed) {
-        subject = PickSubject(Subject::Mixed, generator_.random());
+        subject = PickSubject(Subject::Mixed, generator_.random(), settings_.subjectMask);
     }
 
     ++sinceReplay_;
@@ -471,7 +532,7 @@ void TrainingSession::GenerateNext() {
     // The same question twice in a row is no practice.
     const std::string previous = previousPrompt_;
     for (int attempt = 0; attempt < 8; ++attempt) {
-        currentQuestion_ = generator_.Generate(subject, topic, difficulty, settings_.digits);
+        currentQuestion_ = generator_.Generate(subject, topic, difficulty, settings_.digits, settings_.terms);
         if (previous.empty() || currentQuestion_.Expression() != previous) break;
     }
     previousPrompt_ = currentQuestion_.Expression();
@@ -593,18 +654,53 @@ void TrainingSession::SetSubject(Subject subject, int topic) {
     SetTopics(subject, topic > 0 ? std::vector<int>{ topic } : std::vector<int>{});
 }
 
-void TrainingSession::SetTopics(Subject subject, std::vector<int> topics) {
+void TrainingSession::SetSubjects(int mask) {
+    settings_.subjectMask = mask;
+    settings_.subject = SubjectOfMask(mask);
+    // Topics belong to one subject: they only hold while the pool is that
+    // subject on its own.
+    if (settings_.subject == Subject::Mixed) {
+        settings_.topics.clear();
+        return;
+    }
+    settings_.topics.erase(std::remove_if(settings_.topics.begin(), settings_.topics.end(),
+        [&](int id) { return TopicSubject(id) != settings_.subject; }), settings_.topics.end());
+}
+
+void TrainingSession::SetTopics(std::vector<int> topics) {
     settings_.topics = KnownTopics(topics);
-    settings_.subject = settings_.topics.empty() ? subject : TopicSubject(settings_.topics.front());
+    if (settings_.topics.empty()) return;
+    settings_.subject = TopicSubject(settings_.topics.front());
+    settings_.subjectMask = 1 << static_cast<int>(settings_.subject);
+}
+
+void TrainingSession::SetTopics(Subject subject, std::vector<int> topics) {
+    SetSubjects(subject == Subject::Mixed ? 0 : 1 << static_cast<int>(subject));
+    SetTopics(std::move(topics));
+}
+
+void TrainingSession::SetTerms(int terms) {
+    settings_.terms = std::max(0, std::min(kMaxTerms, terms));
 }
 
 void TrainingSession::SetOperation(Operation operation) {
-    SetTopics(Subject::Arithmetic, { static_cast<int>(operation) });
+    SetTopics(Subject::Arithmetic, operation == Operation::Mixed
+        ? std::vector<int>{} : std::vector<int>{ static_cast<int>(operation) });
 }
 
-void TrainingSession::Skip() {
+void TrainingSession::Replace() {
     if (!active_ || finished_) return;
     GenerateNext();
+}
+
+bool TrainingSession::Skip() {
+    if (!active_ || finished_) return false;
+    // Not known is not the same as wrong: the question comes back a few
+    // questions later, and nothing is counted against the player.
+    OfferReplay(currentQuestion_);
+    ++skipped_;
+    GenerateNext();
+    return true;
 }
 
 void TrainingSession::SetDifficulty(int difficulty) {
@@ -672,9 +768,15 @@ SessionSummary TrainingSession::Summary(double durationSeconds) const {
 
 int XpForLevel(int level) {
     level = std::max(1, std::min(999, level));
-    // Gentle at first and steady later: 60 for the second level, about 8700
-    // for the twentieth, about 205000 for the hundredth.
-    return 20 * (level - 1) * level + 60 * (level - 1);
+    // Gentle at first: 60 for the second level, about 8700 for the twentieth,
+    // about 205000 for the hundredth. From level 150 on every level costs the
+    // same, so the pace never slows down however long the app is used.
+    constexpr int kSteadyFrom = 150;
+    constexpr int kSteadyCost = 6000;
+    const int ramped = 20 * (level - 1) * level + 60 * (level - 1);
+    if (level <= kSteadyFrom) return ramped;
+    const int atSteady = 20 * (kSteadyFrom - 1) * kSteadyFrom + 60 * (kSteadyFrom - 1);
+    return atSteady + kSteadyCost * (level - kSteadyFrom);
 }
 
 LevelInfo GetLevelInfo(int totalXp) {
@@ -711,6 +813,8 @@ int MaxDigits(Operation operation) {
     case Operation::Square:
     case Operation::SquareRoot:
         return 4;
+    case Operation::Cube:
+        return 3; // keeps the cube inside a nine-digit answer
     case Operation::Circle:
         return 2; // keeps pi x radius squared within a five-digit answer
     default:
@@ -761,6 +865,7 @@ const char* OperationName(Operation operation) {
     case Operation::Percentage: return Text(T_Percentage);
     case Operation::Sequence: return Text(T_Sequence);
     case Operation::Circle: return Text(T_Circle);
+    case Operation::Cube: return Text(T_Cube);
     }
     return Text(T_UnknownOperation);
 }
@@ -777,6 +882,7 @@ const char* OperationKey(Operation operation) {
     case Operation::Percentage: return "percentage";
     case Operation::Sequence: return "sequence";
     case Operation::Circle: return "circle";
+    case Operation::Cube: return "cube";
     }
     return "mixed";
 }

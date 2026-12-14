@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <sstream>
@@ -42,6 +44,7 @@ Operation ParseOperation(const char* value) {
     if (key == "percentage") return Operation::Percentage;
     if (key == "sequence") return Operation::Sequence;
     if (key == "circle") return Operation::Circle;
+    if (key == "cube") return Operation::Cube;
     return Operation::Mixed;
 }
 
@@ -117,6 +120,17 @@ double Median(std::vector<double>& samples) {
     const std::size_t middle = samples.size() / 2;
     return samples.size() % 2 == 1 ? samples[middle]
         : (samples[middle - 1] + samples[middle]) / 2.0;
+}
+
+// One field of a CSV line: quoted, with quotes doubled.
+std::string CsvField(const std::string& value) {
+    std::string text = "\"";
+    for (char character : value) {
+        if (character == '"') text += '"';
+        text += character;
+    }
+    text += '"';
+    return text;
 }
 
 } // namespace
@@ -313,7 +327,7 @@ std::vector<ProfileInfo> Database::ListProfiles(int limit) {
     // Most recently practised first.
     Statement statement(database_,
         "SELECT p.id,p.name,p.total_xp,p.best_streak,"
-        "(SELECT COUNT(*) FROM attempts a WHERE a.profile_id=p.id),"
+        "(SELECT COUNT(*) FROM attempts a WHERE a.profile_id=p.id AND a.skipped=0),"
         "COALESCE((SELECT MAX(a.created_at) FROM attempts a WHERE a.profile_id=p.id),p.created_at) "
         "FROM profiles p ORDER BY "
         "COALESCE((SELECT MAX(a.id) FROM attempts a WHERE a.profile_id=p.id),0) DESC,p.id DESC LIMIT ?;");
@@ -390,6 +404,7 @@ bool Database::CreateSchema() {
         || !ExecuteIgnoreDuplicate("ALTER TABLE attempts ADD COLUMN subject INTEGER NOT NULL DEFAULT 1;")
         || !ExecuteIgnoreDuplicate("ALTER TABLE attempts ADD COLUMN topic INTEGER NOT NULL DEFAULT 0;")
         || !ExecuteIgnoreDuplicate("ALTER TABLE attempts ADD COLUMN profile_id INTEGER NOT NULL DEFAULT 1;")
+        || !ExecuteIgnoreDuplicate("ALTER TABLE attempts ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0;")
         || !ExecuteIgnoreDuplicate("ALTER TABLE sessions ADD COLUMN profile_id INTEGER NOT NULL DEFAULT 1;")) {
         return false;
     }
@@ -414,17 +429,18 @@ bool Database::CreateSchema() {
 
 void Database::RepairSessions() {
     // A session interrupted by a crash keeps its zeroed summary: rebuild it
-    // from the attempts that were saved one by one.
+    // from the attempts that were saved one by one. A question that was passed
+    // over was never submitted, so it is not part of the summary.
     Execute("UPDATE sessions SET "
-        "answered=(SELECT COUNT(*) FROM attempts a WHERE a.session_id=sessions.id),"
-        "correct=(SELECT COALESCE(SUM(a.is_correct),0) FROM attempts a WHERE a.session_id=sessions.id),"
-        "xp_earned=(SELECT COALESCE(SUM(a.xp_earned),0) FROM attempts a WHERE a.session_id=sessions.id),"
+        "answered=(SELECT COUNT(*) FROM attempts a WHERE a.session_id=sessions.id AND a.skipped=0),"
+        "correct=(SELECT COALESCE(SUM(a.is_correct),0) FROM attempts a WHERE a.session_id=sessions.id AND a.skipped=0),"
+        "xp_earned=(SELECT COALESCE(SUM(a.xp_earned),0) FROM attempts a WHERE a.session_id=sessions.id AND a.skipped=0),"
         "duration_seconds=MAX(0,(SELECT (julianday(MAX(a.created_at))-julianday(MIN(a.created_at)))*86400 "
         "FROM attempts a WHERE a.session_id=sessions.id)) "
-        "WHERE answered=0 AND EXISTS(SELECT 1 FROM attempts a WHERE a.session_id=sessions.id);");
+        "WHERE answered=0 AND EXISTS(SELECT 1 FROM attempts a WHERE a.session_id=sessions.id AND a.skipped=0);");
     // Sessions that never received an answer and are not from today are noise.
     Execute("DELETE FROM sessions WHERE answered=0 "
-        "AND NOT EXISTS(SELECT 1 FROM attempts a WHERE a.session_id=sessions.id) "
+        "AND NOT EXISTS(SELECT 1 FROM attempts a WHERE a.session_id=sessions.id AND a.skipped=0) "
         "AND started_at<datetime('now','localtime','-1 day');");
 }
 
@@ -466,7 +482,7 @@ bool Database::SaveAttempt(const Attempt& attempt, int xpDelta, int streak) {
         Statement item(database_,
             "INSERT INTO attempts(session_id,left_operand,right_operand,expression,operation,difficulty,digits,"
             "given_answer,correct_answer,is_correct,elapsed_seconds,xp_earned,first_try,retry_count,event_id,"
-            "subject,topic,profile_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);");
+            "subject,topic,profile_id,skipped) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);");
         if (!item.Valid()) break;
         const std::string expression = attempt.question.Expression();
         sqlite3_bind_int64(item.get(), 1, activeSessionId_);
@@ -489,7 +505,14 @@ bool Database::SaveAttempt(const Attempt& attempt, int xpDelta, int streak) {
         sqlite3_bind_int(item.get(), 16, static_cast<int>(attempt.question.subject));
         sqlite3_bind_int(item.get(), 17, attempt.question.topic);
         sqlite3_bind_int64(item.get(), 18, activeProfileId_);
+        sqlite3_bind_int(item.get(), 19, attempt.skipped ? 1 : 0);
         if (sqlite3_step(item.get()) != SQLITE_DONE) break;
+
+        // A question that was passed over changes nothing about the account.
+        if (attempt.skipped) {
+            success = Execute("COMMIT;");
+            break;
+        }
 
         Statement profile(database_,
             "UPDATE profiles SET total_xp=MAX(0,total_xp+?),best_streak=MAX(best_streak,?) WHERE id=?;");
@@ -541,7 +564,7 @@ std::vector<AttemptRecord> Database::LoadRecentAttempts(int limit, int days) {
     if (!database_) return records;
     Statement statement(database_,
         "SELECT created_at,left_operand,right_operand,correct_answer,operation,difficulty,digits,given_answer,"
-        "is_correct,first_try,retry_count,elapsed_seconds,xp_earned,expression,subject,topic FROM attempts "
+        "is_correct,first_try,retry_count,elapsed_seconds,xp_earned,expression,subject,topic,skipped FROM attempts "
         "WHERE profile_id=? AND (?=0 OR date(created_at)>=date('now','localtime',?)) ORDER BY id DESC LIMIT ?;");
     if (!statement.Valid()) return records;
     sqlite3_bind_int64(statement.get(), 1, activeProfileId_);
@@ -568,6 +591,7 @@ std::vector<AttemptRecord> Database::LoadRecentAttempts(int limit, int days) {
         record.storedExpression = ColumnText(statement.get(), 13);
         record.question.subject = static_cast<Subject>(sqlite3_column_int(statement.get(), 14));
         record.question.topic = sqlite3_column_int(statement.get(), 15);
+        record.skipped = sqlite3_column_int(statement.get(), 16) != 0;
         // History shows the text that was saved with the attempt.
         record.question.prompt = record.storedExpression;
         records.push_back(std::move(record));
@@ -599,9 +623,14 @@ Statistics Database::LoadStatistics() {
     if (!database_) return statistics;
 
     {
+        // A question that was passed over was never submitted: it counts in
+        // neither the totals nor the accuracy.
         Statement totals(database_,
-            "SELECT COUNT(*),COALESCE(SUM(is_correct),0),COALESCE(SUM(first_try),0),"
-            "COALESCE(SUM(CASE WHEN first_try=1 AND is_correct=1 THEN 1 ELSE 0 END),0) "
+            "SELECT COALESCE(SUM(CASE WHEN skipped=0 THEN 1 ELSE 0 END),0),"
+            "COALESCE(SUM(CASE WHEN skipped=0 THEN is_correct ELSE 0 END),0),"
+            "COALESCE(SUM(CASE WHEN skipped=0 THEN first_try ELSE 0 END),0),"
+            "COALESCE(SUM(CASE WHEN skipped=0 AND first_try=1 AND is_correct=1 THEN 1 ELSE 0 END),0),"
+            "COALESCE(SUM(skipped),0) "
             "FROM attempts WHERE profile_id=?;");
         if (totals.Valid()) sqlite3_bind_int64(totals.get(), 1, activeProfileId_);
         if (totals.Valid() && sqlite3_step(totals.get()) == SQLITE_ROW) {
@@ -609,6 +638,7 @@ Statistics Database::LoadStatistics() {
             statistics.totalCorrect = sqlite3_column_int(totals.get(), 1);
             statistics.firstSubmissions = sqlite3_column_int(totals.get(), 2);
             statistics.firstTryCorrect = sqlite3_column_int(totals.get(), 3);
+            statistics.totalSkipped = sqlite3_column_int(totals.get(), 4);
         }
     }
     const std::string mine = "profile_id=" + std::to_string(activeProfileId_);
@@ -616,10 +646,12 @@ Statistics Database::LoadStatistics() {
     statistics.bestStreak = QueryInt(database_,
         ("SELECT best_streak FROM profiles WHERE id=" + std::to_string(activeProfileId_) + ";").c_str());
     statistics.todayAnswered = QueryInt(database_,
-        ("SELECT COUNT(*) FROM attempts WHERE " + mine + " AND created_at>=date('now','localtime');").c_str());
+        ("SELECT COUNT(*) FROM attempts WHERE " + mine + " AND skipped=0 AND created_at>=date('now','localtime');").c_str());
     statistics.todayCorrect = QueryInt(database_,
         ("SELECT COALESCE(SUM(is_correct),0) FROM attempts WHERE " + mine
-            + " AND created_at>=date('now','localtime');").c_str());
+            + " AND skipped=0 AND created_at>=date('now','localtime');").c_str());
+    statistics.todaySkipped = QueryInt(database_,
+        ("SELECT COUNT(*) FROM attempts WHERE " + mine + " AND skipped=1 AND created_at>=date('now','localtime');").c_str());
 
     // Current speed: the most recent first-try correct answers. The window is
     // bounded, so opening this page costs the same after years of practice.
@@ -660,7 +692,7 @@ Statistics Database::LoadStatistics() {
         Statement counts(database_,
             ("SELECT date(created_at),COUNT(*),COALESCE(SUM(first_try),0),"
              "COALESCE(SUM(CASE WHEN first_try=1 AND is_correct=1 THEN 1 ELSE 0 END),0),"
-             "COALESCE(SUM(xp_earned),0) FROM attempts WHERE " + mine + " AND created_at>=" + since
+             "COALESCE(SUM(xp_earned),0) FROM attempts WHERE " + mine + " AND skipped=0 AND created_at>=" + since
              + " GROUP BY date(created_at);").c_str());
         while (counts.Valid() && sqlite3_step(counts.get()) == SQLITE_ROW) {
             const std::string key = ColumnText(counts.get(), 0);
@@ -723,7 +755,7 @@ Statistics Database::LoadStatistics() {
         Statement counts(database_,
             ("SELECT subject,topic,difficulty,COUNT(*),COALESCE(SUM(first_try),0),"
             "COALESCE(SUM(CASE WHEN first_try=1 AND is_correct=1 THEN 1 ELSE 0 END),0) "
-            "FROM attempts WHERE " + mine + " GROUP BY subject,topic,difficulty;").c_str());
+            "FROM attempts WHERE " + mine + " AND skipped=0 GROUP BY subject,topic,difficulty;").c_str());
         while (counts.Valid() && sqlite3_step(counts.get()) == SQLITE_ROW) {
             Key key{ sqlite3_column_int(counts.get(), 0), sqlite3_column_int(counts.get(), 1),
                 sqlite3_column_int(counts.get(), 2) };
@@ -795,6 +827,42 @@ std::vector<Question> Database::LoadReviewQuestions(int limit) {
         questions.push_back(question);
     }
     return questions;
+}
+
+bool Database::ExportAttempts(const std::string& path, int& count) {
+    count = 0;
+    if (!database_) return false;
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    // The byte order mark makes spreadsheets read the symbols as they are.
+    out << "\xEF\xBB\xBF" << "time,question,topic,level,answer,result,first_try,seconds,xp\n";
+    Statement statement(database_,
+        "SELECT created_at,expression,topic,difficulty,given_answer,is_correct,first_try,skipped,"
+        "elapsed_seconds,xp_earned FROM attempts WHERE profile_id=? ORDER BY id;");
+    if (!statement.Valid()) return false;
+    sqlite3_bind_int64(statement.get(), 1, activeProfileId_);
+    char number[64];
+    while (sqlite3_step(statement.get()) == SQLITE_ROW) {
+        const bool skipped = sqlite3_column_int(statement.get(), 7) != 0;
+        const bool correct = sqlite3_column_int(statement.get(), 5) != 0;
+        out << CsvField(ColumnText(statement.get(), 0)) << ','
+            << CsvField(ColumnText(statement.get(), 1)) << ','
+            << CsvField(TopicKey(sqlite3_column_int(statement.get(), 2))) << ','
+            << sqlite3_column_int(statement.get(), 3) << ',';
+        if (skipped) {
+            out << ',';
+        } else {
+            std::snprintf(number, sizeof(number), "%.10g", sqlite3_column_double(statement.get(), 4));
+            out << number << ',';
+        }
+        out << CsvField(skipped ? "skipped" : (correct ? "correct" : "wrong")) << ','
+            << CsvField(sqlite3_column_int(statement.get(), 6) != 0 ? "yes" : "no") << ',';
+        std::snprintf(number, sizeof(number), "%.2f", sqlite3_column_double(statement.get(), 8));
+        out << number << ',' << sqlite3_column_int(statement.get(), 9) << '\n';
+        ++count;
+    }
+    out.flush();
+    return out.good();
 }
 
 int Database::GetSetting(const std::string& key, int fallback) {

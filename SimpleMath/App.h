@@ -79,6 +79,8 @@ private:
         // the chip out; `dot` puts a colour mark in front of the label.
         bool Chip(const char* id, const char* label, bool selected, bool locked = false,
             const ImVec4* dot = nullptr);
+        // A block of small print where the chips would be, wrapped to the row.
+        void Text(const char* text);
         float Bottom() const { return start + rows * chipHeight + (rows - 1) * gap; }
     };
 
@@ -112,22 +114,26 @@ private:
 
     void RenderHeader(const Layout& layout);
     void RenderPractice(const Layout& layout);
+    // The training settings, beside the question: no page change needed.
+    void RenderTrainingPanel(const Layout& layout);
     void RenderFooter(const Layout& layout);
     void RenderStatistics(const Layout& layout);
     void RenderHistory(const Layout& layout);
     void RenderSettings(const Layout& layout);
-    void RenderSettingsPractice(Panel& panel);
     void RenderSettingsAccount(Panel& panel);
     void RenderSettingsDisplay(Panel& panel);
     void RenderToast(const Layout& layout);
+    float TrainingPanelWidth(float windowWidth) const;
     HeroMetrics MeasureHero(const std::string& expression, const std::string& answer) const;
     std::string ContextLine(const Question& question) const;
     std::vector<std::string> BuildAdvice() const;
     static std::string TopicLabel(Subject subject, int topic);
     static std::string FitText(ImFont* font, float size, const std::string& text, float maxWidth);
-    int ActiveDays() const;
 
     void SubmitCurrentAnswer(bool autoJudged);
+    // The question was not known: pass over it. Nothing is counted, it costs
+    // nothing, and it comes back a few questions later.
+    void SkipCurrentQuestion();
     bool FullLengthReached(const Question& question, const char* text, double value) const;
     void ClearAnswer();
     void SaveActiveSession();
@@ -143,15 +149,22 @@ private:
     void RenameActiveAccount(const std::string& name);
     void CreateAccount(const std::string& name);
     void DeleteAccount(long long id);
+    void ExportActiveAccount();
     std::vector<int> LoadTopics(Subject subject);
     void SaveTopics();
-    void ApplyTopicChange();
-    void SetSubject(Subject subject);
+    void SaveDifficulty();
+    // A new question in place of the current one, without counting anything.
+    void ApplyQuestionChange();
+    // Which subjects to practise: bit i is subject i, 0 means all of them.
+    void SetSubjectMask(int mask);
+    void ToggleSubject(int subject);
     void SetTopics(std::vector<int> topics);
     void ToggleTopic(int topic);
     void SetOperation(Operation operation);
-    void SetDifficulty(int difficulty);
-    void SetDigits(int digits);
+    void SetTerms(int terms);
+    // `persist` is false while a slider is still being dragged.
+    void SetDifficulty(int difficulty, bool persist = true);
+    void SetDigits(int digits, bool persist = true);
     void SetAdaptive(bool enabled);
     void SetAutoJudge(bool enabled);
     void SetReplay(bool enabled);
@@ -191,6 +204,9 @@ private:
     bool enterRequested_ = false;
     bool clearRequested_ = false;
     bool backRequested_ = false;
+    bool skipRequested_ = false;
+    bool trainingPanel_ = false;
+    bool sliderMoved_ = false;
     bool wrongHeld_ = false;
     std::string wrongSnapshot_;
     double wrongClearAt_ = 0.0;
@@ -217,12 +233,13 @@ private:
     std::string newAccountMessage_;
 
     // Persistence
+    std::string databasePath_;
+    std::string lastExportPath_;
     long long attemptEventId_ = 0;
     int savedAttempts_ = 0;
     double sessionStartedAt_ = 0.0;
     std::vector<Attempt> pendingAttempts_;
     int todayBase_ = 0;
-    int totalDaysBase_ = 0;
     std::string toast_;
     bool toastError_ = false;
     double toastUntil_ = 0.0;
@@ -267,6 +284,8 @@ private:
     float caretX_ = 0.0f;
     ImVec2 navCenter_[4]{};
     ImVec2 accountCenter_{0.0f, 0.0f};
+    ImVec2 trainingToggleCenter_{0.0f, 0.0f};
+    ImVec2 skipCenter_{0.0f, 0.0f};
 
     // Where the controls of the account page were drawn, for the UI tests.
     ImVec2 renameCenter_{0.0f, 0.0f};
@@ -314,6 +333,8 @@ public:
     float TestCaretX() const { return caretX_; }
     ImVec2 TestNavCenter(int index) const { return navCenter_[index]; }
     ImVec2 TestAccountCenter() const { return accountCenter_; }
+    ImVec2 TestTrainingToggleCenter() const { return trainingToggleCenter_; }
+    ImVec2 TestSkipCenter() const { return skipCenter_; }
     ImVec2 TestRenameCenter() const { return renameCenter_; }
     ImVec2 TestNewAccountCenter() const { return newAccountCenter_; }
     // Where the delete button of the account with this name is drawn.
@@ -332,25 +353,38 @@ public:
     bool TestBannerVisible() const { return banner_.Visible(now_); }
     float TestScale() const { return uiScale_; }
     void TestSetSubject(Subject subject, int topic) {
-        SetSubject(subject);
+        SetSubjectMask(subject == Subject::Mixed ? 0 : 1 << static_cast<int>(subject));
         if (topic > 0) SetTopics({ topic });
     }
     void TestSetTopics(Subject subject, std::vector<int> topics) {
-        SetSubject(subject);
+        SetSubjectMask(subject == Subject::Mixed ? 0 : 1 << static_cast<int>(subject));
         SetTopics(std::move(topics));
     }
+    void TestSetSubjects(int mask) { SetSubjectMask(mask); }
+    int TestSubjectMask() const { return configuration_.subjectMask; }
     std::vector<int> TestTopics() const { return configuration_.topics; }
+    void TestSetTerms(int terms) { SetTerms(terms); }
+    int TestTerms() const { return configuration_.terms; }
     void TestSetOperation(Operation operation) { SetOperation(operation); }
     void TestSetDigits(int digits) { SetDigits(digits); }
     void TestSetDifficulty(int difficulty) { SetDifficulty(difficulty); }
     Subject TestSubject() const { return configuration_.subject; }
     int TestDigits() const { return configuration_.digits; }
+    bool TestAdaptive() const { return configuration_.mode == TrainingMode::Continuous; }
+    void TestSkip() { SkipCurrentQuestion(); }
+    int TestSkipped() const { return session_.skipped(); }
+    void TestTrainingPanel(bool open) { trainingPanel_ = open; }
+    bool TestTrainingPanelOpen() const { return trainingPanel_; }
+    void TestExportActive() { ExportActiveAccount(); }
+    const std::string& TestExportPath() const { return lastExportPath_; }
     void TestSetAutoJudge(bool enabled) { SetAutoJudge(enabled); }
     void TestSetDark(bool enabled) { SetDark(enabled); }
     int TestAccent() const { return accent_; }
     void TestSetAccent(int index) { SetAccent(index); }
     // The best streak as the statistics page shows it.
     int TestBestStreak() { return database_.LoadStatistics().bestStreak; }
+    // How many questions the statistics page counts as passed over.
+    int TestTotalSkipped() { return database_.LoadStatistics().totalSkipped; }
 #endif
 };
 
