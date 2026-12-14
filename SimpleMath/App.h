@@ -169,6 +169,10 @@ private:
     // A ring that widens and fades.
     void Ripple(const ImVec2& origin, double startTime, float seconds, float fromRadius, float toRadius,
         float width, const ImVec4& color);
+    // Two streaks of light that run from the middle of the stage to its edges.
+    void Shockwave(float y, const ImVec4& color);
+    // Three bursts that open in the air above a point, one after another.
+    void Fireworks(const ImVec2& center, unsigned int seed);
     // The small effect that follows a right answer: the kinds take turns, so
     // no two answers in a row look the same.
     void AnswerEffect(int answered, unsigned int seed);
@@ -372,7 +376,10 @@ private:
     FxBurst burst_;
     FxBurst sparks_; // the small effects around the answer box
     std::vector<FxRing> rings_;
-    FxSweep sweep_;
+    FxSweep sweep_[2];
+    FxBurst fireworks_[3];
+    // How deep in the flow the streak is, eased from 0 to 1.
+    float flowGlow_ = 0.0f;
     // No second hidden remark before this time, and the clicks on the brand
     // mark that are looking for its secret.
     double eggUntil_ = 0.0;

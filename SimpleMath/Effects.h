@@ -35,7 +35,7 @@ struct FxLine {
 };
 
 // How a piece of a burst is drawn.
-enum class FxShape { Stick, Dot, Plus, Ring, Star };
+enum class FxShape { Stick, Dot, Plus, Ring, Star, Ribbon };
 
 // One piece of confetti, as it was thrown.
 struct FxPiece {

@@ -93,7 +93,7 @@ void FxBurst::Launch(ImVec2 origin, int count, float direction, float spread, fl
         const float speed = minSpeed + (maxSpeed - minSpeed) * unit(random);
         piece.position = origin;
         piece.velocity = ImVec2(std::cos(angle) * speed, std::sin(angle) * speed);
-        piece.length = 6.0f + 6.0f * unit(random);
+        piece.length = shape == FxShape::Ribbon ? 14.0f + 10.0f * unit(random) : 6.0f + 6.0f * unit(random);
         piece.thickness = 2.4f + 1.8f * unit(random);
         piece.angle = unit(random) * 6.2832f;
         piece.spin = (unit(random) * 2.0f - 1.0f) * 9.0f;
@@ -169,6 +169,22 @@ void FxBurst::Draw(ImDrawList* draw, double now) const {
                 draw->AddConvexPolyFilled(points, 4, color);
             }
             break;
+        case FxShape::Ribbon: {
+            // A strip that waves as it goes.
+            const float step = piece.length * 0.42f * turn;
+            const float alongX = std::cos(angle);
+            const float alongY = std::sin(angle);
+            ImVec2 previous = position;
+            for (int link = 0; link < 5; ++link) {
+                const float along = (link - 2) * step;
+                const float side = std::sin(link * 1.3f + time * 9.0f + piece.angle) * piece.thickness * 0.9f;
+                const ImVec2 point(position.x + alongX * along - alongY * side,
+                    position.y + alongY * along + alongX * side);
+                if (link > 0) draw->AddLine(previous, point, color, piece.thickness * 0.8f);
+                previous = point;
+            }
+            break;
+        }
         default: {
             const float half = 0.5f * piece.length * turn;
             const float alongX = std::cos(angle) * half;
