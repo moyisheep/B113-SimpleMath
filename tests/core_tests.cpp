@@ -287,16 +287,27 @@ void TestProgression() {
     Check(smm::XpForLevel(10) == 2340 && smm::XpForLevel(20) == 8740 && smm::XpForLevel(50) == 51940,
         "长期等级门槛错误");
     Check(smm::XpForLevel(74) == 112420 && smm::XpForLevel(75) == 115420 && smm::XpForLevel(100) == 190420
-        && smm::XpForLevel(200) == 490420 && smm::XpForLevel(999) == 2887420, "恒定节奏的等级门槛错误");
+        && smm::XpForLevel(200) == 490420 && smm::XpForLevel(999) == 2887420
+        && smm::XpForLevel(100000) == 299890420, "恒定节奏的等级门槛错误");
     // From level 74 on every level costs the same: the pace never slows down.
-    for (int level = 74; level < 999; ++level) {
+    for (int level = 74; level < 100000; level += 997) {
         Check(smm::XpForLevel(level + 1) - smm::XpForLevel(level) == 3000, "74 级以后每级所需应恒定");
     }
     Check(smm::GetLevelInfo(0).level == 1 && smm::GetLevelInfo(99).level == 1, "零经验应为一级");
     Check(smm::GetLevelInfo(100).level == 2 && smm::GetLevelInfo(239).level == 2
         && smm::GetLevelInfo(240).level == 3, "升级门槛错误");
     Check(std::fabs(smm::GetLevelInfo(135).Fraction() - 0.25f) < 0.0001f, "等级进度错误");
-    Check(smm::GetLevelInfo(100000000).level == 999, "等级上限错误");
+    // There is no last level: the level keeps rising with the experience.
+    Check(smm::GetLevelInfo(100000000).level == 33369 && smm::GetLevelInfo(2147483647).level == 715864,
+        "等级不应有上限");
+    // The level is worked out directly, never counted up to, so it must agree
+    // with the thresholds at every experience, however far along it is.
+    for (int xp : { 0, 1, 99, 100, 101, 239, 240, 1000, 2339, 2340, 51939, 51940, 112419, 112420, 115419,
+             115420, 2887419, 2887420, 100000000, 2147482419 }) {
+        const smm::LevelInfo info = smm::GetLevelInfo(xp);
+        Check(smm::XpForLevel(info.level) <= xp && xp < smm::XpForLevel(info.level + 1),
+            "等级换算应与门槛一致");
+    }
     Check(smm::LadderDigits(1) == 1 && smm::LadderDigits(10) == 6, "难度阶梯位数错误");
     Check(smm::CarryBias(1) == 0.0 && smm::CarryBias(10) == 1.0, "难度进位偏向错误");
     Check(smm::DifficultyForDigits(1) == 1 && smm::DifficultyForDigits(6) == 7, "位数对应难度错误");
@@ -306,17 +317,26 @@ void TestProgression() {
     Check(std::string(smm::EvolutionName(5)) == u8"渐入佳境", "等级称谓错误");
     Check(std::string(smm::EvolutionName(12)) == u8"稳步精进" && std::string(smm::EvolutionName(40)) == u8"速算行者"
         && std::string(smm::EvolutionName(999)) == u8"数的尽头", "长期等级称谓错误");
+    // From level 1000 on the ladder goes round the same names again.
+    Check(std::string(smm::EvolutionName(1000)) == u8"初露锋芒 · 第 2 轮"
+        && std::string(smm::EvolutionName(3700)) == u8"数的尽头 · 第 2 轮"
+        && std::string(smm::EvolutionName(3800)) == u8"初露锋芒 · 第 3 轮", "无限称号阶梯错误");
     Check(smm::NextTitleLevel(1) == 5 && smm::NextTitleLevel(5) == 10 && smm::NextTitleLevel(100) == 125
-        && smm::NextTitleLevel(200) == 250 && smm::NextTitleLevel(998) == 999 && smm::NextTitleLevel(999) == 0,
-        "下一称号的等级错误");
-    // The ladder never runs dry before the last level.
-    for (int level = 1; level < 999; ++level) {
-        Check(smm::NextTitleLevel(level) > level, "满级之前应始终有下一个称号");
+        && smm::NextTitleLevel(200) == 250 && smm::NextTitleLevel(998) == 999 && smm::NextTitleLevel(999) == 1000
+        && smm::NextTitleLevel(1000) == 1100 && smm::NextTitleLevel(1099) == 1100
+        && smm::NextTitleLevel(100000) == 100100, "下一称号的等级错误");
+    // The ladder never runs dry.
+    for (int level = 1; level < 200000; level += 37) {
+        Check(smm::NextTitleLevel(level) > level, "任何等级都应有下一个称号");
     }
     Check(smm::TitleCount() == 28 && smm::TitleLevel(0) == 1 && smm::TitleLevel(1) == 5
-        && smm::TitleLevel(smm::TitleCount() - 1) == 999, "称号阶梯错误");
-    for (int step = 1; step < smm::TitleCount(); ++step) {
+        && smm::TitleLevel(smm::TitleCount() - 1) == 999 && smm::TitleLevel(smm::TitleCount()) == 1000
+        && smm::TitleLevel(smm::TitleCount() + 1) == 1100, "称号阶梯错误");
+    for (int step = 1; step < 400; ++step) {
         Check(smm::TitleLevel(step) > smm::TitleLevel(step - 1), "称号阶梯应逐级升高");
+        // Each step is the title of its own level and of none before it.
+        Check(smm::TitleStep(smm::TitleLevel(step)) == step
+            && smm::TitleStep(smm::TitleLevel(step) - 1) == step - 1, "称号阶梯与等级应一一对应");
     }
     smm::SetLanguage(smm::Language::English);
     Check(std::string(smm::EvolutionName(1)) == "First steps", "英文等级称谓错误");

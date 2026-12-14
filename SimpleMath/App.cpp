@@ -861,8 +861,8 @@ void App::RenderHeader(const Layout& layout) {
     char levelText[32];
     std::snprintf(levelText, sizeof(levelText), Text(T_LevelFormat), level.level);
     const float levelWidth = TextWidth(fonts_.body, bodySize, levelText);
-    const char* title = EvolutionName(level.level);
-    const float titleWidth = TextWidth(fonts_.body, bodySize, title);
+    const std::string title = EvolutionName(level.level);
+    const float titleWidth = TextWidth(fonts_.body, bodySize, title.c_str());
     const std::string& account = database_.ActiveProfileName();
     const float levelGap = 26.0f * s;
     const float titleGap = 10.0f * s;
@@ -900,7 +900,7 @@ void App::RenderHeader(const Layout& layout) {
         levelText);
     const float titleX = levelX + levelWidth + titleGap;
     if (showTitle) {
-        DrawText(draw, fonts_.body, bodySize, ImVec2(titleX, levelTop), Rgba(palette_.inkSoft), title);
+        DrawText(draw, fonts_.body, bodySize, ImVec2(titleX, levelTop), Rgba(palette_.inkSoft), title.c_str());
     }
 
     // The account in use, small and quiet, and the way to change it. Drawn
@@ -1525,17 +1525,14 @@ void App::RenderSettingsAccount(Panel& panel) {
             break;
         }
     }
-    if (nextTitle > 0) {
-        std::snprintf(text, sizeof(text), Text(T_NextTitle), nextTitle, EvolutionName(nextTitle),
-            nextTitle - level_.level);
-        line(text);
-    }
+    std::snprintf(text, sizeof(text), Text(T_NextTitle), nextTitle, EvolutionName(nextTitle).c_str(),
+        nextTitle - level_.level);
+    line(text);
     if (nextAccent >= 0) {
         std::snprintf(text, sizeof(text), Text(T_NextAccent), AccentUnlockLevel(nextAccent),
             Text(static_cast<TextId>(T_ColorIndigo + nextAccent)));
         line(text);
     }
-    if (nextTitle <= 0 && nextAccent < 0) line(Text(T_AllRewards));
     // The whole record of this account, as a table to keep.
     ImGui::SetCursorPos(ImVec2(panel.left + panel.padX, ImGui::GetCursorPosY() + 8.0f * s));
     if (ImGui::Button(Text(T_Export))) ExportActiveAccount();
@@ -2003,7 +2000,7 @@ void App::RenderFooter(const Layout& layout) {
     piece(buffer, session_.streak() >= 2 ? palette_.accent : palette_.muted, captionSize * pulse);
 
     const LevelInfo& level = level_;
-    if (level.level >= 1000) {
+    if (level.XpNeeded() <= 0) {
         std::snprintf(buffer, sizeof(buffer), Text(T_FooterMaxLevel));
     } else {
         std::snprintf(buffer, sizeof(buffer), Text(T_FooterToNext), level.nextLevelXp - profile_.totalXp);
@@ -2208,7 +2205,7 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
             // The second line says what the level brought and what comes next,
             // so there is always something to look forward to.
             std::vector<FxSegment> sub;
-            const bool newTitle = EvolutionName(levelAfter) != EvolutionName(levelBefore);
+            const bool newTitle = TitleStep(levelAfter) != TitleStep(levelBefore);
             const int accent = AccentUnlockedAt(levelAfter);
             const int nextTitle = NextTitleLevel(levelAfter);
             if (newTitle) {
@@ -2220,18 +2217,15 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
                 sub.push_back({ u8"  ", fonts_.body, bodySize, palette_.muted });
                 sub.push_back({ Text(static_cast<TextId>(T_ColorIndigo + accent)), fonts_.heading,
                     headingSize, palette_.ink });
-            } else if (nextTitle > 0) {
+            } else {
+                // The ladder has no end: there is always a next title.
                 char next[48];
                 std::snprintf(next, sizeof(next), Text(T_NextStop), nextTitle);
                 sub.push_back({ next, fonts_.body, bodySize, palette_.muted });
                 sub.push_back({ u8"  ", fonts_.body, bodySize, palette_.muted });
                 sub.push_back({ EvolutionName(nextTitle), fonts_.heading, headingSize, palette_.inkSoft });
             }
-            if (sub.empty()) {
-                bannerSub_.Clear();
-            } else {
-                bannerSub_.Show(std::move(sub), now_ + 0.15, 0.2f, hold - 0.15f, 0.4f, 8.0f * s, 0.03f, false);
-            }
+            bannerSub_.Show(std::move(sub), now_ + 0.15, 0.2f, hold - 0.15f, 0.4f, 8.0f * s, 0.03f, false);
             // The bigger news takes the place of the praise for a moment.
             praise_.Clear();
             levelFlashAt_ = now_;
@@ -2689,7 +2683,7 @@ void App::RenderStatistics(const Layout& layout) {
         draw->AddText(fonts_.heading, headingSize, top, Rgba(palette_.accent), levelText);
         draw->AddText(fonts_.heading, headingSize,
             ImVec2(top.x + TextWidth(fonts_.heading, headingSize, levelText) + 14.0f * s, top.y),
-            Rgba(palette_.ink), EvolutionName(level_.level));
+            Rgba(palette_.ink), EvolutionName(level_.level).c_str());
         const bool capped = level_.XpNeeded() <= 0;
         char numbers[64];
         if (capped) {
@@ -2730,29 +2724,25 @@ void App::RenderStatistics(const Layout& layout) {
         const float ladderTop = lineTop + bodyLine + 14.0f * s;
         ImGui::SetCursorScreenPos(ImVec2(top.x, ladderTop));
         ImGui::TextDisabled("%s", Text(T_GrowthLadder));
-        int step = 0;
-        while (step < TitleCount() && TitleLevel(step) <= level_.level) ++step;
-        if (step >= TitleCount()) {
-            ImGui::SameLine(0.0f, 10.0f * s);
-            ImGui::TextDisabled("%s", Text(T_GrowthLadderEnd));
-        } else {
-            const float labelWidth = TextWidth(fonts_.body, bodySize, Text(T_GrowthLadder));
-            const float flowLeft = ImGui::GetCursorPosX() + labelWidth + 12.0f * s;
-            const float flowRight = ImGui::GetCursorPosX() + inner;
-            ChipFlow flow;
-            flow.Begin(palette_, flowLeft, flowRight, ImGui::GetCursorPosY() - 4.0f * s, chipHeight, 8.0f * s);
-            // As many upcoming titles as fit on the one row the section has for them.
-            float used = 0.0f;
-            for (int ahead = 0; step + ahead < TitleCount() && ahead < 3; ++ahead) {
-                const int titleLevel = TitleLevel(step + ahead);
-                char label[64];
-                std::snprintf(label, sizeof(label), Text(T_TitleStep), titleLevel, EvolutionName(titleLevel));
-                const float chipWidth = std::max(TextWidth(fonts_.body, bodySize, label) + 26.0f * chipHeight / 34.0f,
-                    42.0f * chipHeight / 34.0f);
-                if (ahead > 0 && used + chipWidth > flowRight - flowLeft) break;
-                flow.Chip("ladder", label, ahead == 0, ahead > 0);
-                used += chipWidth + 8.0f * s;
-            }
+        // The step after the one the account is on: the titles still ahead.
+        const int step = TitleStep(level_.level) + 1;
+        const float labelWidth = TextWidth(fonts_.body, bodySize, Text(T_GrowthLadder));
+        const float flowLeft = ImGui::GetCursorPosX() + labelWidth + 12.0f * s;
+        const float flowRight = ImGui::GetCursorPosX() + inner;
+        ChipFlow flow;
+        flow.Begin(palette_, flowLeft, flowRight, ImGui::GetCursorPosY() - 4.0f * s, chipHeight, 8.0f * s);
+        // As many upcoming titles as fit on the one row the section has for them.
+        float used = 0.0f;
+        for (int ahead = 0; ahead < 3; ++ahead) {
+            const int titleLevel = TitleLevel(step + ahead);
+            char label[96];
+            std::snprintf(label, sizeof(label), Text(T_TitleStep), titleLevel,
+                EvolutionName(titleLevel).c_str());
+            const float chipWidth = std::max(TextWidth(fonts_.body, bodySize, label) + 26.0f * chipHeight / 34.0f,
+                42.0f * chipHeight / 34.0f);
+            if (ahead > 0 && used + chipWidth > flowRight - flowLeft) break;
+            flow.Chip("ladder", label, ahead == 0, ahead > 0);
+            used += chipWidth + 8.0f * s;
         }
         ImGui::SetCursorScreenPos(ImVec2(top.x, ladderTop + std::max(ImGui::GetTextLineHeight(), chipHeight)));
     }

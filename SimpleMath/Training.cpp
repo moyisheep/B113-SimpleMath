@@ -29,12 +29,15 @@ bool Chance(std::mt19937& random, double probability) {
 }
 
 // The levels at which the title changes: every five at first, then at every
-// milestone, up to the last level.
+// milestone, up to the last of the named titles. After that the ladder goes
+// on for ever, a step every hundred levels, going round the same names again.
 const int kTitleLevels[] = {
     1, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 60, 70, 80, 90, 100, 125, 150, 200,
     250, 300, 400, 500, 600, 700, 800, 900, 999
 };
 constexpr int kTitleCount = static_cast<int>(sizeof(kTitleLevels) / sizeof(kTitleLevels[0]));
+constexpr int kTitleRepeatFrom = 1000;
+constexpr int kTitleRepeatStep = 100;
 
 // The topics that exist, each once, in the order they were chosen.
 std::vector<int> KnownTopics(const std::vector<int>& topics) {
@@ -766,27 +769,47 @@ SessionSummary TrainingSession::Summary(double durationSeconds) const {
     return summary;
 }
 
+namespace {
+
+// The experience a level starts at. Gentle at first: 100 for the second level,
+// about 8700 for the twentieth, about 112000 for the seventy-fourth. From
+// there on every level costs the same, so the pace never slows down and the
+// ladder has no last level, however long the app is used.
+constexpr int kSteadyFrom = 74;
+constexpr int kSteadyCost = 3000;
+constexpr int kSteadyXp = 20 * (kSteadyFrom - 1) * kSteadyFrom + 60 * (kSteadyFrom - 1);
+// The highest level whose threshold still fits the experience an account can
+// hold. It is a limit of the 32-bit counter, not of the ladder: it would take
+// about 140 million right answers to get there.
+constexpr int kTopLevel = kSteadyFrom + (std::numeric_limits<int>::max() - kSteadyXp) / kSteadyCost;
+
+} // namespace
+
 int XpForLevel(int level) {
-    level = std::max(1, std::min(999, level));
-    // Gentle at first: 100 for the second level, about 8700 for the twentieth,
-    // about 112000 for the seventy-fourth. From there on every level costs the
-    // same, so the pace never slows down however long the app is used.
-    constexpr int kSteadyFrom = 74;
-    constexpr int kSteadyCost = 3000;
-    const int ramped = 20 * (level - 1) * level + 60 * (level - 1);
-    if (level <= kSteadyFrom) return ramped;
-    const int atSteady = 20 * (kSteadyFrom - 1) * kSteadyFrom + 60 * (kSteadyFrom - 1);
-    return atSteady + kSteadyCost * (level - kSteadyFrom);
+    level = std::max(1, std::min(kTopLevel, level));
+    if (level <= kSteadyFrom) return 20 * (level - 1) * level + 60 * (level - 1);
+    return kSteadyXp + kSteadyCost * (level - kSteadyFrom);
 }
 
 LevelInfo GetLevelInfo(int totalXp) {
     LevelInfo info;
     info.totalXp = std::max(0, totalXp);
-    while (info.level < 999 && info.totalXp >= XpForLevel(info.level + 1)) {
-        ++info.level;
+    // The level is worked out from the experience instead of being counted up
+    // to, so it costs the same at level ten and at level ten thousand.
+    int level = 1;
+    if (info.totalXp >= kSteadyXp) {
+        level = kSteadyFrom + (info.totalXp - kSteadyXp) / kSteadyCost;
+    } else {
+        // 20 L^2 + 40 L - 60 <= xp, solved for L.
+        level = static_cast<int>(std::floor(-1.0 + std::sqrt(4.0 + info.totalXp / 20.0)));
     }
-    info.levelStartXp = XpForLevel(info.level);
-    info.nextLevelXp = XpForLevel(info.level + 1);
+    level = std::max(1, std::min(kTopLevel, level));
+    // Rounding can be one off at a threshold: settle it on the exact values.
+    while (level > 1 && XpForLevel(level) > info.totalXp) --level;
+    while (level < kTopLevel && XpForLevel(level + 1) <= info.totalXp) ++level;
+    info.level = level;
+    info.levelStartXp = XpForLevel(level);
+    info.nextLevelXp = XpForLevel(level + 1);
     return info;
 }
 
@@ -827,20 +850,31 @@ int DifficultyForDigits(int digits) {
     return level[ClampDigits(digits)];
 }
 
-const char* EvolutionName(int level) {
-    // A keepsake, not a lock: nothing in the trainer depends on the title.
+int TitleStep(int level) {
+    level = std::max(1, level);
+    if (level >= kTitleRepeatFrom) {
+        return kTitleCount + (level - kTitleRepeatFrom) / kTitleRepeatStep;
+    }
     int index = 0;
     for (int step = 0; step < kTitleCount; ++step) {
         if (level >= kTitleLevels[step]) index = step;
     }
-    return Text(static_cast<TextId>(T_Title01 + index));
+    return index;
+}
+
+std::string EvolutionName(int level) {
+    // A keepsake, not a lock: nothing in the trainer depends on the title.
+    const int step = TitleStep(level);
+    const char* name = Text(static_cast<TextId>(T_Title01 + step % kTitleCount));
+    if (step < kTitleCount) return name;
+    // The ladder has gone round: the names come again, with the round on them.
+    char round[96];
+    std::snprintf(round, sizeof(round), Text(T_TitleRound), name, step / kTitleCount + 1);
+    return round;
 }
 
 int NextTitleLevel(int level) {
-    for (int step = 0; step < kTitleCount; ++step) {
-        if (kTitleLevels[step] > level) return kTitleLevels[step];
-    }
-    return 0;
+    return TitleLevel(TitleStep(level) + 1);
 }
 
 int TitleCount() {
@@ -848,7 +882,9 @@ int TitleCount() {
 }
 
 int TitleLevel(int index) {
-    return kTitleLevels[std::max(0, std::min(kTitleCount - 1, index))];
+    index = std::max(0, index);
+    if (index < kTitleCount) return kTitleLevels[index];
+    return kTitleRepeatFrom + (index - kTitleCount) * kTitleRepeatStep;
 }
 
 const char* OperationName(Operation operation) {

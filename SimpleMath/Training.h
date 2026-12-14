@@ -243,6 +243,8 @@ struct LevelInfo {
     int XpNeeded() const { return nextLevelXp - levelStartXp; }
 };
 
+// The experience a level starts at, and the level an account is on. There is
+// no last level: the ladder goes on for as long as the app is used.
 int XpForLevel(int level);
 LevelInfo GetLevelInfo(int totalXp);
 
@@ -252,10 +254,15 @@ int LadderDigits(int difficulty);
 double CarryBias(int difficulty);
 int MaxDigits(Operation operation);
 int DifficultyForDigits(int digits);
-const char* EvolutionName(int level);
-// The level at which the title next changes; 0 when the ladder is complete.
+// The step of the title ladder a level has reached.
+int TitleStep(int level);
+// The title of a level. The named titles come first; from level 1000 on the
+// ladder goes round the same names again, a step every hundred levels.
+std::string EvolutionName(int level);
+// The level at which the title next changes. There is always one.
 int NextTitleLevel(int level);
-// The whole title ladder, in order: how many steps it has, and the level of each.
+// The named steps of the title ladder, and the level of any step: the named
+// ones, then one every hundred levels from 1000 on.
 int TitleCount();
 int TitleLevel(int index);
 const char* OperationName(Operation operation);
