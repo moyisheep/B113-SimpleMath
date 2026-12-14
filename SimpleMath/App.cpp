@@ -100,11 +100,107 @@ bool Contains(const std::vector<int>& values, int value) {
     return std::find(values.begin(), values.end(), value) != values.end();
 }
 
+// Length in bytes of the UTF-8 sequence that starts at `text`.
+std::size_t SequenceLength(const char* text, const char* end) {
+    const unsigned char lead = static_cast<unsigned char>(*text);
+    std::size_t length = 1;
+    if ((lead & 0xF8) == 0xF0) length = 4;
+    else if ((lead & 0xF0) == 0xE0) length = 3;
+    else if ((lead & 0xE0) == 0xC0) length = 2;
+    return text + length <= end ? length : static_cast<std::size_t>(end - text);
+}
+
+// Whether `sequence` is one of the '|'-separated marks.
+bool IsMark(const char* sequence, std::size_t length, const char* marks) {
+    for (const char* mark = marks; *mark != '\0';) {
+        const char* stop = std::strchr(mark, '|');
+        const std::size_t size = stop != nullptr ? static_cast<std::size_t>(stop - mark) : std::strlen(mark);
+        if (size == length && std::memcmp(mark, sequence, size) == 0) return true;
+        if (stop == nullptr) break;
+        mark = stop + 1;
+    }
+    return false;
+}
+
+// Breaks `text` into lines no wider than `maxWidth`. Latin words move down
+// whole; Chinese breaks anywhere. A mark that may not open a line hangs past
+// the right edge instead, and one that may not end a line goes down with what
+// follows it, so a line never starts with 。，） or ends with （「.
+std::vector<std::string> WrapLines(const char* text, float maxWidth) {
+    static const char* const noStart = u8"。|，|、|；|：|！|？|）|」|』|】|》|〉|”|’|…|％|%|,|.|;|:|!|?";
+    static const char* const noEnd = u8"（|「|『|【|《|〈|“|‘|(|[|{";
+    std::vector<std::string> lines;
+    const char* const end = text + std::strlen(text);
+    const char* lineStart = text;
+    const char* cursor = text;
+    const char* lastSpace = nullptr;
+    while (cursor < end) {
+        const std::size_t length = SequenceLength(cursor, end);
+        const bool space = length == 1 && *cursor == ' ';
+        if (cursor > lineStart && ImGui::CalcTextSize(lineStart, cursor + length).x > maxWidth) {
+            const char* cut = cursor;
+            if (IsMark(cursor, length, noStart)) {
+                cut = cursor + length;
+            } else if (lastSpace != nullptr && !space) {
+                cut = lastSpace + 1;
+            }
+            while (cut > lineStart) {
+                const char* before = cut - 1;
+                while (before > lineStart && (static_cast<unsigned char>(*before) & 0xC0) == 0x80) --before;
+                if (before == lineStart || !IsMark(before, static_cast<std::size_t>(cut - before), noEnd)) break;
+                cut = before;
+            }
+            const char* lineEnd = cut;
+            while (lineEnd > lineStart && lineEnd[-1] == ' ') --lineEnd;
+            lines.emplace_back(lineStart, lineEnd);
+            lineStart = cut;
+            lastSpace = nullptr;
+            cursor = cut;
+            continue;
+        }
+        if (space) lastSpace = cursor;
+        cursor += length;
+    }
+    lines.emplace_back(lineStart, end);
+    return lines;
+}
+
 // Small print, wrapped at `rightX` (an x relative to the window).
 void WrappedText(const char* text, float rightX) {
-    ImGui::PushTextWrapPos(rightX);
-    ImGui::TextDisabled("%s", text);
-    ImGui::PopTextWrapPos();
+    for (const std::string& line : WrapLines(text, rightX - ImGui::GetCursorPosX())) {
+        ImGui::TextDisabled("%s", line.c_str());
+    }
+}
+
+// Text at the right edge of the table cell it is in.
+void CellRight(const char* text, bool disabled = false) {
+    const float width = TextWidth(ImGui::GetFont(), ImGui::GetFontSize(), text);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - width);
+    if (disabled) ImGui::TextDisabled("%s", text);
+    else ImGui::TextUnformatted(text);
+}
+
+// A header row in which the columns marked in `right` carry their label at
+// the right edge, above the figures they head. The labels are ordinary text,
+// placed like the cells under them.
+void HeaderRow(const char* const* labels, int count, const ImVec4& color, const bool* right = nullptr) {
+    ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
+    ImGui::PushStyleColor(ImGuiCol_Text, color);
+    for (int index = 0; index < count; ++index) {
+        ImGui::TableNextColumn();
+        if (right != nullptr && right[index]) {
+            const float width = TextWidth(ImGui::GetFont(), ImGui::GetFontSize(), labels[index]);
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - width);
+        }
+        ImGui::TextUnformatted(labels[index]);
+    }
+    ImGui::PopStyleColor();
+}
+
+// Chains of terms are asked for by the number of terms, so multi-step sums
+// have no topic of their own to choose.
+bool SelectableOperation(int operation) {
+    return operation != static_cast<int>(Operation::Sequence);
 }
 
 // The topics chosen for a subject are remembered as a bit mask: bit i is the
@@ -113,7 +209,7 @@ std::vector<int> TopicsOfMask(Subject subject, int mask) {
     std::vector<int> topics;
     if (subject == Subject::Arithmetic) {
         for (int operation = 1; operation <= kOperationCount; ++operation) {
-            if (mask & (1 << (operation - 1))) topics.push_back(operation);
+            if (SelectableOperation(operation) && (mask & (1 << (operation - 1)))) topics.push_back(operation);
         }
         return topics;
     }
@@ -128,7 +224,7 @@ int MaskOfTopics(Subject subject, const std::vector<int>& topics) {
     int mask = 0;
     if (subject == Subject::Arithmetic) {
         for (int id : topics) {
-            if (id >= 1 && id <= kOperationCount) mask |= 1 << (id - 1);
+            if (id >= 1 && id <= kOperationCount && SelectableOperation(id)) mask |= 1 << (id - 1);
         }
         return mask;
     }
@@ -143,7 +239,7 @@ int MaskOfTopics(Subject subject, const std::vector<int>& topics) {
 
 // How many topics a subject offers to choose from.
 int TopicChoiceCount(Subject subject) {
-    if (subject == Subject::Arithmetic) return kOperationCount;
+    if (subject == Subject::Arithmetic) return kOperationCount - 1;
     return subject == Subject::Mixed ? 0 : TopicsInSubject(subject);
 }
 
@@ -491,7 +587,12 @@ bool App::HandleEvent(const SDL_Event& event) {
         return true;
     }
     if (event.key.key == SDLK_ESCAPE) {
-        clearRequested_ = true;
+        // Escape first puts away the training settings, then clears the answer.
+        if (trainingPanel_) {
+            CloseTrainingPanel();
+        } else {
+            clearRequested_ = true;
+        }
         return true;
     }
     // Tab passes over a question that is not known.
@@ -586,20 +687,20 @@ void App::Render() {
     const float width = ImGui::GetWindowWidth();
     const float height = ImGui::GetWindowHeight();
     const float margin = std::max(28.0f * s, width * 0.055f);
-    // The training settings sit beside the question, not on top of it: the
-    // stage keeps the room that is left.
-    const float panelWidth = page_ == Page::Practice && trainingPanel_ ? TrainingPanelWidth(width) : 0.0f;
     Layout layout;
-    layout.width = std::min(920.0f * s, width - margin * 2.0f - panelWidth);
-    layout.left = (width - panelWidth - layout.width) * 0.5f;
+    layout.width = std::min(920.0f * s, width - margin * 2.0f);
+    layout.left = (width - layout.width) * 0.5f;
     layout.top = (kHeaderHeight + (page_ == Page::Practice ? 16.0f : 12.0f)) * s;
     layout.bottom = page_ == Page::Practice ? height - kFooterHeight * s : height - 22.0f * s;
 
+    // Nothing under the training settings can be used while they are open.
+    ImGui::BeginDisabled(page_ == Page::Practice && trainingPanel_);
     RenderHeader(layout);
+    ImGui::EndDisabled();
     if (page_ == Page::Practice) {
         RenderPractice(layout);
         RenderFooter(layout);
-        if (trainingPanel_) RenderTrainingPanel(layout);
+        if (trainingPanel_) RenderTrainingPanel();
     } else if (page_ == Page::Statistics) {
         RenderStatistics(layout);
     } else if (page_ == Page::History) {
@@ -685,33 +786,52 @@ void App::RenderHeader(const Layout& layout) {
     const float tabLeft = x + layout.width - total;
     const float tabTop = top + 15.0f * s;
 
-    // Brand and level.
+    // Brand and level. In a narrow window the pieces give way in turn so the
+    // navigation is never overlapped: the account name first, then the title,
+    // then the brand's name, leaving its mark.
     const float brandTop = top + 21.0f * s;
+    const float markRight = x + 20.0f * s;
+    const float brandWidth = 20.0f * s + TextWidth(fonts_.heading, headingSize, Text(T_Brand));
+    char levelText[32];
+    std::snprintf(levelText, sizeof(levelText), Text(T_LevelFormat), level.level);
+    const float levelWidth = TextWidth(fonts_.body, bodySize, levelText);
+    const char* title = EvolutionName(level.level);
+    const float titleWidth = TextWidth(fonts_.body, bodySize, title);
+    const std::string& account = database_.ActiveProfileName();
+    const float levelGap = 26.0f * s;
+    const float titleGap = 10.0f * s;
+    const float nameGap = 14.0f * s;
+    const float room = tabLeft - x - 24.0f * s;
+    const float withoutName = brandWidth + levelGap + levelWidth + titleGap + titleWidth;
+    const bool showBrand = room >= brandWidth + levelGap + levelWidth;
+    const bool showTitle = showBrand && room >= withoutName;
+    const float nameRoom = room - withoutName - nameGap;
+    const bool showAccount = showTitle && !account.empty() && nameRoom >= 36.0f * s;
+
     draw->AddRectFilled(ImVec2(x, brandTop + 9.0f * s), ImVec2(x + 10.0f * s, brandTop + 19.0f * s),
         Rgba(palette_.accent), 3.0f * s);
-    DrawText(draw, fonts_.heading, headingSize, ImVec2(x + 20.0f * s, brandTop), Rgba(palette_.ink), "SimpleMath");
-    const float brandRight = x + 20.0f * s + TextWidth(fonts_.heading, headingSize, "SimpleMath");
+    if (showBrand) {
+        DrawText(draw, fonts_.heading, headingSize, ImVec2(markRight, brandTop), Rgba(palette_.ink), Text(T_Brand));
+    }
 
     // The level swells in gold for a moment after a level up.
-    char levelText[32];
-    std::snprintf(levelText, sizeof(levelText), "Lv.%d", level.level);
     const float bump = flashing ? std::sin(3.14159f * std::min(1.0f, flash / 0.5f)) : 0.0f;
     const float levelSize = bodySize * (1.0f + 0.3f * bump);
-    const float levelX = brandRight + 26.0f * s;
+    const float levelX = (showBrand ? x + brandWidth : markRight) + levelGap;
     const float levelTop = brandTop + fonts_.heading->Ascent - fonts_.body->Ascent;
     DrawText(draw, fonts_.body, levelSize, ImVec2(levelX, levelTop - (levelSize - bodySize)),
         Rgba(flashing ? Mix(palette_.gold, palette_.accent, flash / kLevelFlashSeconds) : palette_.accent),
         levelText);
-    const float titleX = levelX + TextWidth(fonts_.body, levelSize, levelText) + 10.0f * s;
-    DrawText(draw, fonts_.body, bodySize, ImVec2(titleX, levelTop),
-        Rgba(palette_.inkSoft), EvolutionName(level.level));
+    const float titleX = levelX + levelWidth + titleGap;
+    if (showTitle) {
+        DrawText(draw, fonts_.body, bodySize, ImVec2(titleX, levelTop), Rgba(palette_.inkSoft), title);
+    }
 
     // The account in use, small and quiet, and the way to change it. Drawn
     // with the name font, which carries every common Chinese character.
-    const std::string& account = database_.ActiveProfileName();
-    if (!account.empty()) {
-        const float nameX = titleX + TextWidth(fonts_.body, bodySize, EvolutionName(level.level)) + 14.0f * s;
-        const std::string shown = FitText(fonts_.name, bodySize, account, tabLeft - nameX - 18.0f * s);
+    if (showAccount) {
+        const float nameX = titleX + titleWidth + nameGap;
+        const std::string shown = FitText(fonts_.name, bodySize, account, nameRoom);
         const float nameWidth = TextWidth(fonts_.name, bodySize, shown.c_str());
         ImGui::SetCursorScreenPos(ImVec2(nameX - 6.0f * s, levelTop - 3.0f * s));
         const bool clicked = ImGui::InvisibleButton("##account",
@@ -770,23 +890,33 @@ bool App::ChipFlow::Chip(const char* id, const char* label, bool selected, bool 
         top += chipHeight + gap;
         ++rows;
     }
+    if (measure) {
+        x += width + gap;
+        return false;
+    }
     ImGui::SetCursorPos(ImVec2(x, top));
     // Buttons in different groups may share a label ("1" as a level and as a
     // digit count), so every group has its own identifier scope.
     ImGui::PushID(id);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, (chipHeight - size) * 0.5f));
-    ImGui::PushStyleColor(ImGuiCol_Button,
-        locked ? WithAlpha(colors.surfaceHover, 0.5f) : (selected ? colors.accent : colors.surfaceHover));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, locked ? WithAlpha(colors.surfaceHover, 0.5f)
-        : (selected ? colors.accent : Mix(colors.surfaceHover, colors.accentSoft, 0.5f)));
+    // A chosen chip is a tinted outline, never a solid block: the page stays
+    // calm however many of them are on.
+    const ImVec4 nothing(0.0f, 0.0f, 0.0f, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_Button, selected ? colors.accentSoft : nothing);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, locked ? nothing
+        : (selected ? WithAlpha(colors.accent, 0.16f) : colors.surfaceHover));
     ImGui::PushStyleColor(ImGuiCol_ButtonActive,
-        locked ? WithAlpha(colors.surfaceHover, 0.5f) : (selected ? colors.accent : colors.accentSoft));
+        selected ? WithAlpha(colors.accent, 0.22f) : colors.surfaceHover);
     ImGui::PushStyleColor(ImGuiCol_Text,
-        locked ? colors.faint : (selected ? colors.onAccent : colors.inkSoft));
+        locked ? colors.faint : (selected ? colors.accent : colors.inkSoft));
     const bool clicked = ImGui::Button(label, ImVec2(width, chipHeight));
     const ImVec2 boxMin = ImGui::GetItemRectMin();
+    const ImVec2 boxMax = ImGui::GetItemRectMax();
     ImGui::PopStyleColor(4);
     ImGui::PopStyleVar();
+    ImGui::GetWindowDrawList()->AddRect(boxMin, boxMax,
+        Rgba(selected ? WithAlpha(colors.accent, 0.6f) : (locked ? WithAlpha(colors.hairline, 0.6f) : colors.hairline)),
+        ImGui::GetStyle().FrameRounding, ImDrawFlags_None, 1.0f);
     if (dot != nullptr) {
         ImGui::GetWindowDrawList()->AddCircleFilled(
             ImVec2(boxMin.x + 14.0f * scale, boxMin.y + chipHeight * 0.5f), 5.0f * scale, Rgba(*dot));
@@ -797,21 +927,27 @@ bool App::ChipFlow::Chip(const char* id, const char* label, bool selected, bool 
 }
 
 void App::ChipFlow::Text(const char* text) {
-    ImGui::SetCursorPos(ImVec2(left, top));
-    ImGui::PushTextWrapPos(right);
-    ImGui::TextDisabled("%s", text);
-    ImGui::PopTextWrapPos();
-    const float height = ImGui::GetCursorPosY() - top;
-    rows = std::max(1, static_cast<int>((height + gap) / (chipHeight + gap)));
+    const std::vector<std::string> lines = WrapLines(text, right - left);
+    rows = static_cast<int>(lines.size());
     x = left;
+    if (measure) return;
+    ImGui::SetCursorPos(ImVec2(left, top));
+    for (const std::string& line : lines) {
+        ImGui::TextDisabled("%s", line.c_str());
+    }
 }
 
 void App::Panel::Begin(const char* title, const char* hint) {
     const float s = app->uiScale_;
     left = ImGui::GetCursorPosX();
+    if (sections++ > 0) {
+        const ImVec2 origin = ImGui::GetWindowPos();
+        const float y = ImGui::GetCursorScreenPos().y - 11.0f * s;
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(origin.x + left, y), ImVec2(origin.x + left + width, y),
+            Rgba(app->palette_.hairline), 1.0f);
+    }
     top = ImGui::GetCursorPosY();
     groups = 0;
-    ImGui::SetCursorPos(ImVec2(left + padX, top + padY));
     ImGui::TextUnformatted(title);
     if (hint != nullptr) {
         ImGui::SetCursorPosX(left + padX);
@@ -845,34 +981,25 @@ void App::Panel::Note(const char* text) {
 }
 
 void App::Panel::End() {
-    const float s = app->uiScale_;
-    const ImVec2 origin = ImGui::GetWindowPos();
-    const float bottom = ImGui::GetCursorPosY() + padY;
-    back->AddRectFilled(ImVec2(origin.x + left, origin.y + top),
-        ImVec2(origin.x + left + width, origin.y + bottom), Rgba(app->palette_.surface), 14.0f * s);
-    ImGui::SetCursorPos(ImVec2(left, bottom + 14.0f * s));
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 22.0f * app->uiScale_);
 }
 
 void App::RenderSettings(const Layout& layout) {
     const ImVec2 origin = ImGui::GetWindowPos();
     const float s = uiScale_;
     const ImVec2 padding = ImGui::GetStyle().WindowPadding;
-    ImGui::SetCursorScreenPos(ImVec2(origin.x + layout.left - padding.x, origin.y + layout.top - padding.y));
-    // Child windows ignore WindowPadding unless this flag is set; without it
-    // the page text sits flush against the left edge.
-    ImGui::BeginChild("MainContent",
-        ImVec2(layout.width + padding.x * 2.0f, ImGui::GetWindowHeight() - layout.top + padding.y),
-        ImGuiChildFlags_AlwaysUseWindowPadding);
-    const float width = ImGui::GetContentRegionAvail().x;
+    ImGui::SetCursorScreenPos(ImVec2(origin.x + layout.left, origin.y + layout.top));
 
     ImGui::PushFont(fonts_.heading);
     ImGui::TextUnformatted(Text(T_SettingsTitle));
     ImGui::PopFont();
 
     // Tabs: who is using the computer, and how the window looks. What to
-    // practise lives beside the question, on the practice page.
+    // practise lives beside the question, on the practice page. Every line
+    // starts at the page's left edge, wherever the line above it ended.
     ImDrawList* draw = ImGui::GetWindowDrawList();
     const char* const tabLabels[2] = { Text(T_SettingsAccount), Text(T_SettingsDisplay) };
+    ImGui::SetCursorPosX(layout.left);
     for (int index = 0; index < 2; ++index) {
         if (index > 0) ImGui::SameLine(0.0f, 4.0f * s);
         const bool active = settingsTab_ == index;
@@ -891,14 +1018,23 @@ void App::RenderSettings(const Layout& layout) {
                 ImVec2(boxMax.x - 12.0f * s, boxMax.y), Rgba(palette_.accent), s);
         }
     }
-    ImGui::Dummy(ImVec2(0.0f, 12.0f * s));
+    ImGui::Dummy(ImVec2(0.0f, 8.0f * s));
+
+    // The title and the tabs stay where they are; the sections under them
+    // scroll. The child starts one padding to the left, so its content lines
+    // up with the title above it.
+    ImGui::SetCursorScreenPos(ImVec2(origin.x + layout.left - padding.x,
+        ImGui::GetCursorScreenPos().y - padding.y));
+    // Child windows ignore WindowPadding unless this flag is set; without it
+    // the page text sits flush against the left edge.
+    ImGui::BeginChild("MainContent",
+        ImVec2(layout.width + padding.x * 2.0f, ImGui::GetContentRegionAvail().y + padding.y),
+        ImGuiChildFlags_AlwaysUseWindowPadding);
 
     Panel panel;
     panel.app = this;
-    panel.back = ImGui::GetBackgroundDrawList();
-    panel.width = width;
-    panel.padX = 22.0f * s;
-    panel.padY = 18.0f * s;
+    // A column of comfortable reading width, however wide the window is.
+    panel.width = std::min(ImGui::GetContentRegionAvail().x, 720.0f * s);
     panel.labelWidth = 86.0f * s;
     if (settingsTab_ == 0) {
         RenderSettingsAccount(panel);
@@ -908,76 +1044,65 @@ void App::RenderSettings(const Layout& layout) {
     ImGui::EndChild();
 }
 
-float App::TrainingPanelWidth(float windowWidth) const {
-    return std::min(380.0f * uiScale_, std::max(260.0f * uiScale_, windowWidth * 0.42f));
+void App::OpenTrainingPanel() {
+    if (trainingPanel_) return;
+    trainingPanel_ = true;
+    trainingOpenedAt_ = now_;
 }
 
-// Everything about what is practised, beside the question. Changing anything
-// here brings a new question at once, so the effect is seen without leaving
-// the page or answering a question that is no longer wanted.
-void App::RenderTrainingPanel(const Layout& layout) {
-    (void)layout;
+void App::CloseTrainingPanel() {
+    if (sliderMoved_ != 0) {
+        // The card went away while a slider was held: store what it was set to.
+        SaveDifficulty();
+        if (sliderMoved_ == 3) database_.SetProfileSetting("terms", configuration_.terms);
+        sliderMoved_ = 0;
+    }
+    trainingPanel_ = false;
+}
+
+// Everything about what is practised, as a card over the stage. It opens from
+// the label above the question and leaves on Escape, on a click outside, or as
+// soon as the next answer is typed, so nothing of it stays on screen while
+// practising and the question never moves. Changing anything brings a new
+// question at once. Drawn last, over everything else; the controls under it
+// are disabled while it is there.
+void App::RenderTrainingPanel() {
     const float s = uiScale_;
-    const ImVec2 origin = ImGui::GetWindowPos();
-    const float windowWidth = ImGui::GetWindowWidth();
-    const float width = TrainingPanelWidth(windowWidth);
-    ImGui::SetCursorScreenPos(ImVec2(origin.x + windowWidth - width, origin.y + kHeaderHeight * s));
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, palette_.surface);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(20.0f * s, 18.0f * s));
-    ImGui::BeginChild("TrainingPanel", ImVec2(width, ImGui::GetWindowHeight() - kHeaderHeight * s),
-        ImGuiChildFlags_AlwaysUseWindowPadding);
-    const float inner = ImGui::GetContentRegionAvail().x;
+    const ImVec2 viewMin = ImGui::GetWindowPos();
+    const ImVec2 viewSize(ImGui::GetWindowWidth(), ImGui::GetWindowHeight());
+    const float appear = EaseOutCubic(Clamp01(static_cast<float>(now_ - trainingOpenedAt_) / 0.16f));
+    ImDrawList* draw = ImGui::GetWindowDrawList();
 
-    ImGui::PushFont(fonts_.heading);
-    ImGui::TextUnformatted(Text(T_TrainingSettings));
-    ImGui::PopFont();
-    ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
+    const float bodySize = fonts_.body->FontSize;
+    const float lineHeight = ImGui::GetTextLineHeight();
+    const float lineSpacing = ImGui::GetStyle().ItemSpacing.y;
+    const float padX = 28.0f * s;
+    const float cardWidth = std::min(720.0f * s, viewSize.x - 48.0f * s);
+    const float inner = cardWidth - padX * 2.0f;
+    const float chipHeight = 32.0f * s;
+    const float gap = 8.0f * s;
+    const float labelColumn = 14.0f * s + std::max({ TextWidth(fonts_.body, bodySize, Text(T_Level)),
+        TextWidth(fonts_.body, bodySize, Text(T_Digits)), TextWidth(fonts_.body, bodySize, Text(T_Terms)) });
 
-    ChipFlow flow;
-    const float chipHeight = 30.0f * s;
-    const float gap = 6.0f * s;
-    const auto begin = [&](const char* label) {
-        ImGui::TextDisabled("%s", label);
-        flow.Begin(palette_, ImGui::GetCursorPosX(), ImGui::GetCursorPosX() + inner, ImGui::GetCursorPosY(),
-            chipHeight, gap);
+    // The vertical rhythm. A short window gets a tighter one, measured in a
+    // second pass, so that the whole card still fits instead of being cut off.
+    float padY = 0.0f;
+    float titleGap = 0.0f;
+    float labelGap = 0.0f;
+    float groupGap = 0.0f;
+    float rowHeight = 0.0f;
+    float rowGap = 0.0f;
+    float sectionGap = 0.0f;
+    const auto setRhythm = [&](bool tight) {
+        padY = (tight ? 16.0f : 24.0f) * s;
+        titleGap = (tight ? 10.0f : 18.0f) * s;
+        labelGap = (tight ? 2.0f : 6.0f) * s;
+        groupGap = (tight ? 10.0f : 16.0f) * s;
+        rowHeight = (tight ? 36.0f : 40.0f) * s;
+        rowGap = (tight ? 3.0f : 6.0f) * s;
+        sectionGap = (tight ? 4.0f : 10.0f) * s;
     };
-    const auto end = [&]() {
-        ImGui::SetCursorPosY(flow.Bottom() + 10.0f * s);
-    };
-
-    // Which subjects. Several can be on at once: that is mixed practice.
-    begin(Text(T_Subject));
-    if (flow.Chip("subject", Text(T_AllTopics), configuration_.subjectMask == 0)) SetSubjectMask(0);
-    for (int index = 1; index <= kSubjectCount; ++index) {
-        const bool on = configuration_.subjectMask == 0 || (configuration_.subjectMask & (1 << index)) != 0;
-        if (flow.Chip("subject", SubjectName(static_cast<Subject>(index)), on)) ToggleSubject(index);
-    }
-    end();
-
-    // Which topics of the subject.
-    begin(Text(T_Topic));
-    if (configuration_.subject == Subject::Mixed) {
-        flow.Text(Text(T_MixedTopicsNote));
-    } else {
-        if (flow.Chip("topic", Text(T_AllTopics), configuration_.topics.empty())) SetTopics({});
-        if (configuration_.subject == Subject::Arithmetic) {
-            for (int index = 1; index <= kOperationCount; ++index) {
-                if (flow.Chip("topic", OperationName(static_cast<Operation>(index)),
-                    Contains(configuration_.topics, index))) {
-                    ToggleTopic(index);
-                }
-            }
-        } else {
-            const int first = FirstTopicOf(configuration_.subject);
-            for (int index = 0; index < TopicsInSubject(configuration_.subject); ++index) {
-                const TopicInfo& info = Topic(first + index);
-                if (flow.Chip("topic", Text(info.title), Contains(configuration_.topics, info.id))) {
-                    ToggleTopic(info.id);
-                }
-            }
-        }
-    }
-    end();
+    setRhythm(false);
 
     // A label, a switch between "smart" and a fixed value, and a slider. The
     // question follows when the slider is let go, not while it is dragged.
@@ -987,76 +1112,255 @@ void App::RenderTrainingPanel(const Layout& layout) {
         bool released = false;
         int value = 0;
     };
-    const auto sliderRow = [&](const char* label, const char* id, const char* switchLabel, bool switchOn,
-        int value, int low, int high) {
-        SliderRow row;
-        row.value = value;
-        const float rowTop = ImGui::GetCursorPosY();
-        ImGui::TextDisabled("%s", label);
-        ImGui::SameLine();
-        const float switchX = ImGui::GetCursorPosX();
-        const float switchWidth = 64.0f * s;
-        flow.Begin(palette_, switchX, switchX + switchWidth, rowTop - 4.0f * s, 28.0f * s, gap);
-        row.switchClicked = flow.Chip(id, switchLabel, switchOn);
-        ImGui::SetCursorPos(ImVec2(switchX + switchWidth + gap, rowTop - 5.0f * s));
-        ImGui::SetNextItemWidth(std::max(60.0f, ImGui::GetContentRegionAvail().x));
-        row.moved = ImGui::SliderInt((std::string("##") + id).c_str(), &row.value, low, high, "%d",
-            ImGuiSliderFlags_AlwaysClamp);
-        row.released = ImGui::IsItemDeactivated();
-        ImGui::SetCursorPosY(rowTop + 42.0f * s);
-        return row;
-    };
     // What was let go is stored, and the question on screen is replaced.
     const auto settle = [&]() {
-        if (!sliderMoved_) return;
-        sliderMoved_ = false;
+        if (sliderMoved_ == 0) return;
+        const int moved = sliderMoved_;
+        sliderMoved_ = 0;
         SaveDifficulty();
+        if (moved == 3) database_.SetProfileSetting("terms", configuration_.terms);
         ApplyQuestionChange();
     };
 
-    const bool adaptive = configuration_.mode == TrainingMode::Continuous;
-    const SliderRow level = sliderRow(Text(T_Level), "smart", Text(T_Smart), adaptive,
-        adaptive ? session_.currentQuestion().difficulty : configuration_.difficulty, 1, kMaxDifficulty);
-    if (level.switchClicked) {
-        SetAdaptive(true);
-    } else if (level.moved) {
-        SetDifficulty(level.value, false);
-        sliderMoved_ = true;
-    }
-    if (level.released) settle();
+    ChipFlow flow;
+    // Lays the card out and draws it, or only measures it when `measure` is
+    // set. Returns the height of the content.
+    const auto content = [&](bool measure) {
+        flow.measure = measure;
+        // Positions are relative to the card's top-left corner; `y` ends at
+        // the bottom of the last line.
+        float y = padY;
+        const auto place = [&](float x, float top) {
+            if (!measure) ImGui::SetCursorPos(ImVec2(padX + x, top));
+        };
+        const auto smallPrint = [&](const char* text) {
+            const std::vector<std::string> lines = WrapLines(text, inner);
+            place(0.0f, y);
+            if (!measure) {
+                for (const std::string& line : lines) ImGui::TextDisabled("%s", line.c_str());
+            }
+            y += lines.size() * lineHeight + (lines.size() - 1) * lineSpacing;
+        };
+        // A hairline across the card, at a height relative to its top.
+        const auto rule = [&](float atY) {
+            if (measure) return;
+            const ImVec2 origin = ImGui::GetWindowPos();
+            ImGui::GetWindowDrawList()->AddLine(ImVec2(origin.x + padX, origin.y + atY),
+                ImVec2(origin.x + padX + inner, origin.y + atY), Rgba(palette_.hairline), 1.0f);
+        };
 
-    const SliderRow digits = sliderRow(Text(T_Digits), "auto", Text(T_Auto), configuration_.digits == 0,
-        configuration_.digits, 0, kMaxDigits);
-    if (digits.switchClicked) {
-        SetDigits(0);
-    } else if (digits.moved) {
-        SetDigits(digits.value, false);
-        sliderMoved_ = true;
-    }
-    if (digits.released) settle();
+        // Title, and the way out.
+        if (!measure) {
+            ImGui::SetCursorPos(ImVec2(padX, padY));
+            ImGui::PushFont(fonts_.heading);
+            ImGui::TextUnformatted(Text(T_TrainingSettings));
+            ImGui::PopFont();
+            ImGui::SetCursorPos(ImVec2(padX + inner - 34.0f * s, padY - 7.0f * s));
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette_.surfaceHover);
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette_.accentSoft);
+            ImGui::PushStyleColor(ImGuiCol_Text, palette_.muted);
+            const bool closeClicked = ImGui::Button(u8"×", ImVec2(34.0f * s, 34.0f * s));
+            ImGui::PopStyleColor(4);
+            if (closeClicked) CloseTrainingPanel();
+        }
+        y += 34.0f * s + titleGap;
+        rule(padY + 34.0f * s + titleGap * 0.5f);
 
-    // How many operands a question has. Only arithmetic has chains.
-    if (configuration_.subject == Subject::Arithmetic || configuration_.subject == Subject::Mixed) {
-        begin(Text(T_Terms));
-        if (flow.Chip("terms", Text(T_Auto), configuration_.terms == 0)) SetTerms(0);
-        for (int terms = 2; terms <= kMaxTerms; ++terms) {
-            char label[8];
-            std::snprintf(label, sizeof(label), "%d", terms);
-            if (flow.Chip("terms", label, configuration_.terms == terms)) SetTerms(terms);
+        const auto begin = [&](const char* label) {
+            place(0.0f, y);
+            if (!measure) ImGui::TextDisabled("%s", label);
+            y += lineHeight + labelGap;
+            flow.Begin(palette_, padX, padX + inner, y, chipHeight, gap);
+        };
+        const auto end = [&]() { y = flow.Bottom() + groupGap; };
+
+        // Which subjects. Several can be on at once: that is mixed practice.
+        begin(Text(T_Subject));
+        if (flow.Chip("subject", Text(T_AllTopics), configuration_.subjectMask == 0)) SetSubjectMask(0);
+        for (int index = 1; index <= kSubjectCount; ++index) {
+            const bool on = configuration_.subjectMask == 0 || (configuration_.subjectMask & (1 << index)) != 0;
+            if (flow.Chip("subject", SubjectName(static_cast<Subject>(index)), on)) ToggleSubject(index);
         }
         end();
+
+        // Which topics of the subject.
+        begin(Text(T_Topic));
+        if (configuration_.subject == Subject::Mixed) {
+            flow.Text(Text(T_MixedTopicsNote));
+            y = flow.start + flow.rows * lineHeight + (flow.rows - 1) * lineSpacing + groupGap;
+        } else {
+            if (flow.Chip("topic", Text(T_AllTopics), configuration_.topics.empty())) SetTopics({});
+            if (configuration_.subject == Subject::Arithmetic) {
+                for (int index = 1; index <= kOperationCount; ++index) {
+                    // Chains are made by the number of terms, not by a topic
+                    // of their own.
+                    if (index == static_cast<int>(Operation::Sequence)) continue;
+                    if (flow.Chip("topic", OperationName(static_cast<Operation>(index)),
+                        Contains(configuration_.topics, index))) {
+                        ToggleTopic(index);
+                    }
+                }
+            } else {
+                const int first = FirstTopicOf(configuration_.subject);
+                for (int index = 0; index < TopicsInSubject(configuration_.subject); ++index) {
+                    const TopicInfo& info = Topic(first + index);
+                    if (flow.Chip("topic", Text(info.title), Contains(configuration_.topics, info.id))) {
+                        ToggleTopic(info.id);
+                    }
+                }
+            }
+            end();
+        }
+
+        // A label, a switch between "smart" and a fixed value, a thin track
+        // with a round knob, and the value at its end. The question follows
+        // when the knob is let go, not while it is dragged.
+        const auto sliderRow = [&](const char* label, const char* id, const char* switchLabel, bool switchOn,
+            int value, int low, int high) {
+            SliderRow row;
+            row.value = value;
+            place(0.0f, y + (rowHeight - lineHeight) * 0.5f);
+            if (!measure) ImGui::TextDisabled("%s", label);
+            const float switchWidth = 64.0f * s;
+            const float switchTop = y + (rowHeight - 30.0f * s) * 0.5f;
+            flow.Begin(palette_, padX + labelColumn, padX + labelColumn + switchWidth, switchTop, 30.0f * s, gap);
+            if (!measure) row.switchClicked = flow.Chip(id, switchLabel, switchOn);
+            const float valueColumn = 30.0f * s;
+            const float sliderX = labelColumn + switchWidth + gap + 6.0f * s;
+            const float sliderWidth = std::max(60.0f * s, inner - sliderX - valueColumn - 10.0f * s);
+            place(sliderX, y);
+            if (!measure) {
+                ImGui::InvisibleButton((std::string("##") + id).c_str(), ImVec2(sliderWidth, rowHeight));
+                const bool held = ImGui::IsItemActive();
+                const ImVec2 boxMin = ImGui::GetItemRectMin();
+                const float radius = 6.0f * s;
+                const float trackY = boxMin.y + rowHeight * 0.5f;
+                const float from = boxMin.x + radius;
+                const float to = boxMin.x + sliderWidth - radius;
+                if (held) {
+                    const float t = Clamp01((ImGui::GetIO().MousePos.x - from) / std::max(1.0f, to - from));
+                    row.value = low + static_cast<int>(std::lround(t * static_cast<float>(high - low)));
+                    row.moved = row.value != value;
+                }
+                const float knob = from + (to - from) * (high > low
+                    ? static_cast<float>(row.value - low) / static_cast<float>(high - low) : 0.0f);
+                ImDrawList* track = ImGui::GetWindowDrawList();
+                track->AddRectFilled(ImVec2(boxMin.x, trackY - s), ImVec2(boxMin.x + sliderWidth, trackY + s),
+                    Rgba(palette_.hairline), s);
+                track->AddRectFilled(ImVec2(boxMin.x, trackY - s), ImVec2(knob, trackY + s),
+                    Rgba(palette_.accent), s);
+                const float knobRadius = radius + (held ? 1.5f * s : 0.0f);
+                track->AddCircleFilled(ImVec2(knob, trackY), knobRadius,
+                    Rgba(held ? palette_.accent : palette_.surface));
+                track->AddCircle(ImVec2(knob, trackY), knobRadius, Rgba(palette_.accent), 0, 2.0f * s);
+                row.released = ImGui::IsItemDeactivated();
+                char number[16];
+                std::snprintf(number, sizeof(number), "%d", row.value);
+                const float numberWidth = TextWidth(ImGui::GetFont(), ImGui::GetFontSize(), number);
+                place(inner - numberWidth, y + (rowHeight - lineHeight) * 0.5f);
+                ImGui::TextUnformatted(number);
+            }
+            y += rowHeight + rowGap;
+            return row;
+        };
+
+        const bool adaptive = configuration_.mode == TrainingMode::Continuous;
+        const SliderRow level = sliderRow(Text(T_Level), "smart", Text(T_Smart), adaptive,
+            adaptive ? session_.currentQuestion().difficulty : configuration_.difficulty, 1, kMaxDifficulty);
+        if (level.switchClicked) {
+            SetAdaptive(true);
+            ApplyQuestionChange();
+        } else if (level.moved) {
+            SetDifficulty(level.value, false);
+            sliderMoved_ = 1;
+        }
+        if (level.released) settle();
+
+        const SliderRow digits = sliderRow(Text(T_Digits), "auto", Text(T_Auto), configuration_.digits == 0,
+            configuration_.digits, 0, kMaxDigits);
+        if (digits.switchClicked) {
+            SetDigits(0);
+            ApplyQuestionChange();
+        } else if (digits.moved) {
+            SetDigits(digits.value, false);
+            sliderMoved_ = 2;
+        }
+        if (digits.released) settle();
+
+        // How many operands a question has. Only arithmetic has chains.
+        if (configuration_.subject == Subject::Arithmetic || configuration_.subject == Subject::Mixed) {
+            const SliderRow terms = sliderRow(Text(T_Terms), "terms", Text(T_Auto), configuration_.terms == 0,
+                configuration_.terms, 0, kMaxTerms);
+            if (terms.switchClicked) {
+                SetTerms(0);
+            } else if (terms.moved) {
+                SetTerms(terms.value, false);
+                sliderMoved_ = 3;
+            }
+            if (terms.released) settle();
+        }
+        rule(y + sectionGap * 0.5f);
+        y += sectionGap;
+
+        // How an answer is judged, and what happens to a missed question.
+        begin(Text(T_CardAnswering));
+        if (flow.Chip("judge", Text(T_AutoJudge), autoJudge_)) SetAutoJudge(!autoJudge_);
+        if (flow.Chip("replay", Text(T_Replay), replayEnabled_)) SetReplay(!replayEnabled_);
+        end();
+
+        y += 2.0f * s;
+        smallPrint(Text(T_TrainingHint));
+        y += 4.0f * s;
+        smallPrint(Text(T_TrainingCloseHint));
+        return y;
+    };
+
+    float contentBottom = content(true);
+    // Measured at the roomy rhythm, and again with the tight one where the
+    // window is too short for it.
+    const float maxHeight = viewSize.y - 48.0f * s;
+    if (contentBottom + padY > maxHeight) {
+        setRhythm(true);
+        contentBottom = content(true);
     }
+    const float cardHeight = std::min(contentBottom + padY, maxHeight);
+    const ImVec2 cardMin(viewMin.x + (viewSize.x - cardWidth) * 0.5f,
+        viewMin.y + (viewSize.y - cardHeight) * 0.5f + (1.0f - appear) * 12.0f * s);
+    const ImVec2 cardMax(cardMin.x + cardWidth, cardMin.y + cardHeight);
+    trainingCardMin_ = cardMin;
+    trainingCardMax_ = cardMax;
 
-    // How an answer is judged, and what happens to a missed question.
-    begin(Text(T_CardAnswering));
-    if (flow.Chip("judge", Text(T_AutoJudge), autoJudge_)) SetAutoJudge(!autoJudge_);
-    if (flow.Chip("replay", Text(T_Replay), replayEnabled_)) SetReplay(!replayEnabled_);
-    end();
+    // The stage steps back while the card is there: a faint scrim, one soft
+    // shadow, and the card itself.
+    const ImVec4 black(0.0f, 0.0f, 0.0f, 1.0f);
+    draw->AddRectFilled(viewMin, ImVec2(viewMin.x + viewSize.x, viewMin.y + viewSize.y),
+        Rgba(dark_ ? black : palette_.ink, (dark_ ? 0.36f : 0.12f) * appear));
+    for (int layer = 2; layer >= 1; --layer) {
+        const float grow = layer * 7.0f * s;
+        draw->AddRectFilled(ImVec2(cardMin.x - grow, cardMin.y - grow + 8.0f * s),
+            ImVec2(cardMax.x + grow, cardMax.y + grow + 8.0f * s), Rgba(black, 0.04f * appear), 18.0f * s + grow);
+    }
+    draw->AddRectFilled(cardMin, cardMax, Rgba(palette_.surface, appear), 18.0f * s);
+    draw->AddRect(cardMin, cardMax, Rgba(palette_.hairline, appear), 18.0f * s, ImDrawFlags_None, 1.0f);
 
-    ImGui::TextDisabled("%s", Text(T_TrainingHint));
+    // The content sits in a child of the card's size: it scrolls when a short
+    // window leaves it less room than it needs.
+    ImGui::SetCursorScreenPos(cardMin);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, appear);
+    ImGui::BeginChild("TrainingCard", ImVec2(cardWidth, cardHeight), ImGuiChildFlags_None,
+        contentBottom + padY > maxHeight + 0.5f ? ImGuiWindowFlags_None : ImGuiWindowFlags_NoScrollbar);
+    content(false);
     ImGui::EndChild();
-    ImGui::PopStyleVar();
+    ImGui::PopStyleVar(2);
     ImGui::PopStyleColor();
+
+    // A click anywhere else closes the card and does nothing more.
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsMouseHoveringRect(cardMin, cardMax)) {
+        CloseTrainingPanel();
+    }
 }
 
 void App::RenderSettingsAccount(Panel& panel) {
@@ -1071,15 +1375,29 @@ void App::RenderSettingsAccount(Panel& panel) {
     deleteCenters_.clear();
 
     panel.Begin(Text(T_CurrentAccount));
+    // Text fields are a line to write on, not a box: nothing is filled in.
+    const auto field = [&](const char* id, const char* hint, char* buffer, std::size_t size) {
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        ImGui::SetNextItemWidth(240.0f * s);
+        const bool entered = hint != nullptr
+            ? ImGui::InputTextWithHint(id, hint, buffer, size, ImGuiInputTextFlags_EnterReturnsTrue)
+            : ImGui::InputText(id, buffer, size, ImGuiInputTextFlags_EnterReturnsTrue);
+        const ImVec2 fieldMin = ImGui::GetItemRectMin();
+        const ImVec2 fieldMax = ImGui::GetItemRectMax();
+        ImGui::PopStyleColor(3);
+        draw->AddLine(ImVec2(fieldMin.x, fieldMax.y), ImVec2(fieldMax.x, fieldMax.y),
+            Rgba(ImGui::IsItemActive() ? palette_.accent : palette_.hairline), 1.0f);
+        return entered;
+    };
     if (renaming_) {
         if (focusName_) {
             ImGui::SetKeyboardFocusHere();
             focusName_ = false;
         }
         ImGui::PushFont(fonts_.name);
-        ImGui::SetNextItemWidth(240.0f * s);
-        const bool entered = ImGui::InputText("##rename", nameBuffer_, sizeof(nameBuffer_),
-            ImGuiInputTextFlags_EnterReturnsTrue);
+        const bool entered = field("##rename", nullptr, nameBuffer_, sizeof(nameBuffer_));
         ImGui::SameLine();
         if (ImGui::Button(Text(T_Save)) || entered) RenameActiveAccount(nameBuffer_);
         ImGui::SameLine();
@@ -1160,9 +1478,9 @@ void App::RenderSettingsAccount(Panel& panel) {
     for (const ProfileInfo& info : list) {
         const bool active = info.id == database_.ActiveProfile();
         ImGui::PushID(static_cast<int>(info.id));
-        ImGui::PushStyleColor(ImGuiCol_Button, active ? palette_.accentSoft : ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, active ? palette_.accentSoft : palette_.surfaceHover);
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette_.accentSoft);
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette_.surfaceHover);
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette_.surfaceHover);
         const float rowWidth = panel.width - panel.padX * 2.0f - (removable ? deleteWidth + 8.0f * s : 0.0f);
         const bool clicked = ImGui::Button("##account", ImVec2(rowWidth, rowHeight));
         const ImVec2 boxMin = ImGui::GetItemRectMin();
@@ -1172,10 +1490,16 @@ void App::RenderSettingsAccount(Panel& panel) {
         char stats[96];
         std::snprintf(stats, sizeof(stats), Text(T_AccountRow), GetLevelInfo(info.totalXp).level, info.answered);
         const float statsWidth = TextWidth(fonts_.body, bodySize, stats);
-        const std::string shown = FitText(fonts_.name, bodySize, info.name, rowWidth - statsWidth - 36.0f * s);
-        draw->AddText(fonts_.name, bodySize, ImVec2(boxMin.x + 14.0f * s, textTop),
+        const float nameLeft = boxMin.x + 20.0f * s;
+        const std::string shown = FitText(fonts_.name, bodySize, info.name, rowWidth - statsWidth - 44.0f * s);
+        // The account in use is marked by a dot, so no row needs a fill.
+        if (active) {
+            draw->AddCircleFilled(ImVec2(boxMin.x + 6.0f * s, boxMin.y + rowHeight * 0.5f), 3.0f * s,
+                Rgba(palette_.accent));
+        }
+        draw->AddText(fonts_.name, bodySize, ImVec2(nameLeft, textTop),
             Rgba(active ? palette_.accent : palette_.ink), shown.c_str());
-        DrawRight(draw, fonts_.body, bodySize, boxMax.x - 14.0f * s, textTop, Rgba(palette_.muted), stats);
+        DrawRight(draw, fonts_.body, bodySize, boxMax.x - 8.0f * s, textTop, Rgba(palette_.muted), stats);
         if (clicked) SwitchAccount(info.id);
         if (removable) {
             ImGui::SameLine(0.0f, 8.0f * s);
@@ -1203,9 +1527,7 @@ void App::RenderSettingsAccount(Panel& panel) {
         focusNewAccount_ = false;
     }
     ImGui::PushFont(fonts_.name);
-    ImGui::SetNextItemWidth(240.0f * s);
-    const bool entered = ImGui::InputTextWithHint("##newAccount", Text(T_NewAccountHint), newAccountBuffer_,
-        sizeof(newAccountBuffer_), ImGuiInputTextFlags_EnterReturnsTrue);
+    const bool entered = field("##newAccount", Text(T_NewAccountHint), newAccountBuffer_, sizeof(newAccountBuffer_));
     newAccountCenter_ = center();
     ImGui::SameLine();
     if (ImGui::Button(Text(T_Create)) || entered) CreateAccount(newAccountBuffer_);
@@ -1269,43 +1591,6 @@ void App::RenderPractice(const Layout& layout) {
     const Question& question = session_.currentQuestion();
     const float centerX = origin.x + layout.left + layout.width * 0.5f;
     const float centerY = origin.y + layout.top + (layout.bottom - layout.top) * 0.47f;
-
-    // The way to the training settings, at the corner of the stage. They open
-    // beside the question, so nothing has to be left to change something.
-    {
-        const float captionSize = fonts_.caption->FontSize;
-        const char* label = Text(T_TrainingSettings);
-        const float labelWidth = TextWidth(fonts_.caption, captionSize, label);
-        const float boxHeight = 26.0f * s;
-        const float boxWidth = labelWidth + 36.0f * s;
-        const float x = origin.x + layout.left + layout.width - boxWidth;
-        const float y = origin.y + layout.top - 6.0f * s;
-        const ImVec4 color = trainingPanel_ ? palette_.accent : palette_.muted;
-        ImGui::SetCursorScreenPos(ImVec2(x, y));
-        ImGui::PushStyleColor(ImGuiCol_Button,
-            trainingPanel_ ? palette_.accentSoft : ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette_.surfaceHover);
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette_.accentSoft);
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
-        const bool clicked = ImGui::Button("##training", ImVec2(boxWidth, boxHeight));
-        const ImVec2 boxMin = ImGui::GetItemRectMin();
-        ImGui::PopStyleVar();
-        ImGui::PopStyleColor(3);
-        const float textTop = boxMin.y + (boxHeight - captionSize * 1.36f) * 0.5f;
-        draw->AddText(fonts_.caption, captionSize, ImVec2(boxMin.x + 10.0f * s, textTop), Rgba(color), label);
-        // An arrow that points to where the panel opens.
-        const float arrowX = boxMin.x + 10.0f * s + labelWidth + 8.0f * s;
-        const float arrowY = boxMin.y + boxHeight * 0.5f;
-        if (trainingPanel_) {
-            draw->AddTriangleFilled(ImVec2(arrowX + 6.0f * s, arrowY - 4.0f * s),
-                ImVec2(arrowX + 6.0f * s, arrowY + 4.0f * s), ImVec2(arrowX, arrowY), Rgba(color));
-        } else {
-            draw->AddTriangleFilled(ImVec2(arrowX, arrowY - 4.0f * s),
-                ImVec2(arrowX, arrowY + 4.0f * s), ImVec2(arrowX + 6.0f * s, arrowY), Rgba(color));
-        }
-        if (clicked) trainingPanel_ = !trainingPanel_;
-        trainingToggleCenter_ = ImVec2(boxMin.x + boxWidth * 0.5f, boxMin.y + boxHeight * 0.5f);
-    }
 
     // The question is one line and the answer box sits centred underneath it,
     // so a long expression never squeezes the place to type. Strings and
@@ -1423,6 +1708,9 @@ void App::RenderPractice(const Layout& layout) {
     if (length != lastLength_) {
         lastLength_ = length;
         lastInputAt_ = now_;
+        // Typing means the settings are done: the card goes away, and the
+        // digits belong to the question behind it.
+        if (trainingPanel_ && length > 0) CloseTrainingPanel();
     }
     const ImVec2 textOrigin(slotLeft + shake + padX, textTop + lift);
     draw->PushClipRect(ImVec2(slotMin.x + shake, slotMin.y + lift),
@@ -1455,13 +1743,44 @@ void App::RenderPractice(const Layout& layout) {
     const float bodySize = fonts_.body->FontSize;
     const float bodyLine = bodySize * 1.36f;
     const float contextTop = heroTop - 14.0f * s - bodyLine + lift;
+    const float headingSize = fonts_.heading->FontSize;
+    const float stageTop = origin.y + layout.top;
+    const float bannerY = std::max(contextTop - 58.0f * s - headingSize * 0.62f, stageTop + 20.0f * s);
+    const float praiseY = contextTop - 26.0f * s - headingSize * 0.62f;
+    // In a short window the second line of a level up would touch the context
+    // line: the context line steps back until the banner is gone.
+    const bool squeezed = banner_.Visible(now_) && bannerY + 34.0f * s + bodySize + 6.0f * s > contextTop;
+    contextAlpha_ += ((squeezed ? 0.0f : 1.0f) - contextAlpha_) * std::min(1.0f, frameDelta_ * 14.0f);
+    const float contextAlpha = enter * contextAlpha_;
+
+    // Context line: what is being practised, and the way to change it. A quiet
+    // pill; clicking it opens the training settings over the stage.
     const float contextWidth = TextWidth(fonts_.body, bodySize, cachedContext_.c_str());
-    ImGui::SetCursorScreenPos(ImVec2(centerX - contextWidth * 0.5f - 8.0f * s, contextTop - 2.0f * s));
-    const bool contextClicked = ImGui::InvisibleButton("##context", ImVec2(contextWidth + 16.0f * s, bodyLine + 4.0f * s));
+    const float pillWidth = contextWidth + 44.0f * s;
+    const float pillHeight = bodyLine + 8.0f * s;
+    const ImVec2 pillMin(centerX - pillWidth * 0.5f, contextTop - 4.0f * s);
+    ImGui::SetCursorScreenPos(pillMin);
+    ImGui::BeginDisabled(trainingPanel_);
+    const bool contextClicked = ImGui::InvisibleButton("##context", ImVec2(pillWidth, pillHeight));
     const bool contextHovered = ImGui::IsItemHovered();
-    DrawCentered(draw, fonts_.body, bodySize, centerX, contextTop,
-        Rgba(contextHovered ? palette_.accent : palette_.inkSoft, enter), cachedContext_.c_str());
-    if (contextClicked) trainingPanel_ = true;
+    ImGui::EndDisabled();
+    const bool contextActive = contextHovered || trainingPanel_;
+    if (contextActive) {
+        draw->AddRectFilled(pillMin, ImVec2(pillMin.x + pillWidth, pillMin.y + pillHeight),
+            Rgba(trainingPanel_ ? palette_.accentSoft : palette_.surfaceHover, contextAlpha), pillHeight * 0.5f);
+    }
+    draw->AddText(fonts_.body, bodySize, ImVec2(pillMin.x + 12.0f * s, contextTop),
+        Rgba(contextActive ? palette_.accent : palette_.inkSoft, contextAlpha), cachedContext_.c_str());
+    // A chevron says that there is more behind the label.
+    const float chevronX = pillMin.x + 22.0f * s + contextWidth + 10.0f * s;
+    const float chevronY = contextTop + bodyLine * 0.5f;
+    const ImU32 chevron = Rgba(contextActive ? palette_.accent : palette_.muted, contextAlpha);
+    draw->AddLine(ImVec2(chevronX - 4.0f * s, chevronY - 2.0f * s), ImVec2(chevronX, chevronY + 2.0f * s),
+        chevron, 1.5f * s);
+    draw->AddLine(ImVec2(chevronX, chevronY + 2.0f * s), ImVec2(chevronX + 4.0f * s, chevronY - 2.0f * s),
+        chevron, 1.5f * s);
+    if (contextClicked) OpenTrainingPanel();
+    trainingToggleCenter_ = ImVec2(centerX, contextTop + bodyLine * 0.5f);
 
     // Passing over a question that is not known: it comes back a few
     // questions later, and nothing is counted.
@@ -1478,8 +1797,10 @@ void App::RenderPractice(const Layout& layout) {
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, WithAlpha(palette_.surfaceHover, enter));
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, WithAlpha(palette_.accentSoft, enter));
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
+        ImGui::BeginDisabled(trainingPanel_);
         const bool clicked = ImGui::Button("##skip", ImVec2(boxWidth, boxHeight));
         const ImVec2 boxMin = ImGui::GetItemRectMin();
+        ImGui::EndDisabled();
         ImGui::PopStyleVar();
         ImGui::PopStyleColor(3);
         draw->AddText(fonts_.caption, captionSize,
@@ -1493,10 +1814,6 @@ void App::RenderPractice(const Layout& layout) {
     // the answer box. A level up is the bigger news: it takes the place of
     // the praise for a moment, with a second line saying what the level
     // brought. The stack never climbs into the header.
-    const float headingSize = fonts_.heading->FontSize;
-    const float stageTop = origin.y + layout.top;
-    const float bannerY = std::max(contextTop - 58.0f * s - headingSize * 0.62f, stageTop + 20.0f * s);
-    const float praiseY = contextTop - 26.0f * s - headingSize * 0.62f;
     bannerAnchor_ = ImVec2(centerX, bannerY);
     praiseAnchor_ = ImVec2(centerX, praiseY);
     if (banner_.Visible(now_)) {
@@ -1961,13 +2278,15 @@ void App::ToggleTopic(int topic) {
     ApplyQuestionChange();
 }
 
-void App::SetTerms(int terms) {
+void App::SetTerms(int terms, bool persist) {
     terms = std::clamp(terms, 0, kMaxTerms);
-    if (terms == configuration_.terms) return;
+    if (persist && terms == configuration_.terms) return;
     configuration_.terms = terms;
     session_.SetTerms(terms);
-    database_.SetProfileSetting("terms", terms);
-    ApplyQuestionChange();
+    if (persist) {
+        database_.SetProfileSetting("terms", terms);
+        ApplyQuestionChange();
+    }
 }
 
 // A new question in place of the one on screen, without counting anything:
@@ -2160,20 +2479,35 @@ void App::RenderStatistics(const Layout& layout) {
     const ImVec2 origin = ImGui::GetWindowPos();
     const float s = uiScale_;
     const ImVec2 padding = ImGui::GetStyle().WindowPadding;
-    ImGui::SetCursorScreenPos(ImVec2(origin.x + layout.left - padding.x, origin.y + layout.top - padding.y));
-    // Child windows ignore WindowPadding unless this flag is set; without it
-    // the page text sits flush against the left edge.
-    ImGui::BeginChild("MainContent",
-        ImVec2(layout.width + padding.x * 2.0f, ImGui::GetWindowHeight() - layout.top + padding.y),
-        ImGuiChildFlags_AlwaysUseWindowPadding);
-    const float width = ImGui::GetContentRegionAvail().x;
+    ImGui::SetCursorScreenPos(ImVec2(origin.x + layout.left, origin.y + layout.top));
 
     ImGui::PushFont(fonts_.heading);
     ImGui::TextUnformatted(Text(T_StatsTitle));
     ImGui::PopFont();
+    // Every line starts at the page's left edge, wherever the line above it ended.
+    ImGui::SetCursorPosX(layout.left);
     ImGui::TextDisabled("%s", Text(T_StatsNote));
     ImGui::Dummy(ImVec2(0.0f, 6.0f * s));
-    const ImVec2 cardPadding(26.0f * s, 21.0f * s);
+
+    // The title stays where it is; everything under it scrolls. The child
+    // starts one padding to the left, so its content lines up with the title.
+    ImGui::SetCursorScreenPos(ImVec2(origin.x + layout.left - padding.x,
+        ImGui::GetCursorScreenPos().y - padding.y));
+    // Child windows ignore WindowPadding unless this flag is set; without it
+    // the page text sits flush against the left edge.
+    ImGui::BeginChild("MainContent",
+        ImVec2(layout.width + padding.x * 2.0f, ImGui::GetContentRegionAvail().y + padding.y),
+        ImGuiChildFlags_AlwaysUseWindowPadding);
+    const float width = ImGui::GetContentRegionAvail().x;
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+
+    // No card anywhere on this page: sections are told apart by a hairline.
+    const auto rule = [&]() {
+        ImGui::Dummy(ImVec2(0.0f, 20.0f * s));
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        draw->AddLine(at, ImVec2(at.x + width, at.y), Rgba(palette_.hairline), 1.0f);
+        ImGui::Dummy(ImVec2(0.0f, 20.0f * s));
+    };
 
     // Growth: where the level stands, how far the next one is, and the titles
     // still ahead. The same numbers the practice page shows in one line.
@@ -2182,14 +2516,8 @@ void App::RenderStatistics(const Layout& layout) {
         const float bodySize = ImGui::GetFont()->FontSize;
         const float headingLine = headingSize * 1.36f;
         const float bodyLine = bodySize * 1.36f;
-        const float barHeight = 8.0f * s;
+        const float barHeight = 3.0f * s;
         const float chipHeight = 28.0f * s;
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, palette_.surface);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, cardPadding);
-        ImGui::BeginChild("Growth", ImVec2(width, (headingLine + barHeight + bodyLine + bodySize + chipHeight
-            + 44.0f * s + cardPadding.y * 2.0f)),
-            ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
-        ImDrawList* draw = ImGui::GetWindowDrawList();
         const ImVec2 top = ImGui::GetCursorScreenPos();
         const float inner = ImGui::GetContentRegionAvail().x;
         char levelText[32];
@@ -2208,9 +2536,10 @@ void App::RenderStatistics(const Layout& layout) {
         DrawRight(draw, fonts_.body, bodySize, top.x + inner, top.y + (headingLine - bodyLine) * 0.5f,
             Rgba(palette_.inkSoft), numbers);
 
-        const float barTop = top.y + headingLine + 12.0f * s;
+        // The progress of the level as a single thin line.
+        const float barTop = top.y + headingLine + 14.0f * s;
         draw->AddRectFilled(ImVec2(top.x, barTop), ImVec2(top.x + inner, barTop + barHeight),
-            Rgba(WithAlpha(palette_.accent, 0.14f)), barHeight * 0.5f);
+            Rgba(palette_.hairline), barHeight * 0.5f);
         if (level_.Fraction() > 0.0f) {
             draw->AddRectFilled(ImVec2(top.x, barTop),
                 ImVec2(top.x + std::max(inner * level_.Fraction(), barHeight), barTop + barHeight),
@@ -2234,7 +2563,7 @@ void App::RenderStatistics(const Layout& layout) {
         }
         DrawRight(draw, fonts_.body, bodySize, top.x + inner, lineTop, Rgba(palette_.muted), earned);
 
-        const float ladderTop = lineTop + bodyLine + 12.0f * s;
+        const float ladderTop = lineTop + bodyLine + 14.0f * s;
         ImGui::SetCursorScreenPos(ImVec2(top.x, ladderTop));
         ImGui::TextDisabled("%s", Text(T_GrowthLadder));
         int step = 0;
@@ -2248,7 +2577,7 @@ void App::RenderStatistics(const Layout& layout) {
             const float flowRight = ImGui::GetCursorPosX() + inner;
             ChipFlow flow;
             flow.Begin(palette_, flowLeft, flowRight, ImGui::GetCursorPosY() - 4.0f * s, chipHeight, 8.0f * s);
-            // As many upcoming titles as fit on the one row the card has for them.
+            // As many upcoming titles as fit on the one row the section has for them.
             float used = 0.0f;
             for (int ahead = 0; step + ahead < TitleCount() && ahead < 3; ++ahead) {
                 const int titleLevel = TitleLevel(step + ahead);
@@ -2261,11 +2590,9 @@ void App::RenderStatistics(const Layout& layout) {
                 used += chipWidth + 8.0f * s;
             }
         }
-        ImGui::EndChild();
-        ImGui::PopStyleVar();
-        ImGui::PopStyleColor();
+        ImGui::SetCursorScreenPos(ImVec2(top.x, ladderTop + std::max(ImGui::GetTextLineHeight(), chipHeight)));
     }
-    ImGui::Dummy(ImVec2(0.0f, 14.0f * s));
+    rule();
 
     struct Tile {
         const char* label;
@@ -2312,39 +2639,44 @@ void App::RenderStatistics(const Layout& layout) {
         std::snprintf(tiles[3].sub, sizeof(tiles[3].sub), Text(T_FirstDay));
     }
 
-    const float tileGap = 14.0f * s;
-    const float tileWidth = (width - tileGap * 3.0f) / 4.0f;
-    const float tileHeight = 132.0f * s;
+    // Four figures in a row, told apart by a thin upright line.
+    const float column = width / 4.0f;
+    const ImVec2 figuresTop = ImGui::GetCursorScreenPos();
+    float figuresHeight = 0.0f;
     for (int index = 0; index < 4; ++index) {
-        if (index > 0) ImGui::SameLine(0.0f, tileGap);
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, palette_.surface);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, cardPadding);
-        ImGui::BeginChild(tiles[index].label, ImVec2(tileWidth, tileHeight),
-            ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
+        const float x = figuresTop.x + column * index + (index > 0 ? 20.0f * s : 0.0f);
+        // Text starts a new line at the left margin on its own, so every line
+        // is put where its column begins.
+        const auto at = [&](float top) { ImGui::SetCursorScreenPos(ImVec2(x, top)); };
+        at(figuresTop.y);
         ImGui::TextDisabled("%s", tiles[index].label);
+        at(ImGui::GetCursorScreenPos().y);
         ImGui::PushFont(fonts_.heading);
         ImGui::TextUnformatted(tiles[index].value);
         ImGui::PopFont();
+        at(ImGui::GetCursorScreenPos().y);
         ImGui::TextDisabled("%s", tiles[index].sub);
-        if (tiles[index].sub2[0] != '\0') ImGui::TextDisabled("%s", tiles[index].sub2);
-        ImGui::EndChild();
-        ImGui::PopStyleVar();
-        ImGui::PopStyleColor();
+        if (tiles[index].sub2[0] != '\0') {
+            at(ImGui::GetCursorScreenPos().y);
+            ImGui::TextDisabled("%s", tiles[index].sub2);
+        }
+        figuresHeight = std::max(figuresHeight, ImGui::GetCursorScreenPos().y - figuresTop.y);
     }
+    for (int index = 1; index < 4; ++index) {
+        const float x = figuresTop.x + column * index;
+        draw->AddLine(ImVec2(x, figuresTop.y + 2.0f * s), ImVec2(x, figuresTop.y + figuresHeight - 2.0f * s),
+            Rgba(palette_.hairline), 1.0f);
+    }
+    ImGui::SetCursorScreenPos(ImVec2(figuresTop.x, figuresTop.y + figuresHeight));
+    rule();
 
     // Last seven days: one bar per day, the median first-try time underneath.
-    ImGui::Dummy(ImVec2(0.0f, 14.0f * s));
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, palette_.surface);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, cardPadding);
-    ImGui::BeginChild("WeekChart", ImVec2(width, 220.0f * s),
-        ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
     ImGui::TextUnformatted(Text(T_Last7));
     ImGui::TextDisabled("%s", Text(T_ChartNote));
     const ImVec2 plot = ImGui::GetCursorScreenPos();
     const float plotWidth = ImGui::GetContentRegionAvail().x;
     ImGui::Dummy(ImVec2(plotWidth, 1.0f));
     {
-        ImDrawList* draw = ImGui::GetWindowDrawList();
         const float captionSize = fonts_.caption->FontSize;
         const float labelHeight = captionSize * 1.36f;
         const float barMax = 72.0f * s;
@@ -2352,20 +2684,19 @@ void App::RenderStatistics(const Layout& layout) {
         const float floorY = topY + barMax + 6.0f * s;
         int peak = 1;
         for (const DailyStat& day : statistics_.week) peak = std::max(peak, day.answered);
-        const float column = plotWidth / 7.0f;
-        const float barWidth = std::min(38.0f * s, column * 0.5f);
-        draw->AddLine(ImVec2(plot.x, topY), ImVec2(plot.x + plotWidth, topY), Rgba(palette_.hairline), 1.0f);
+        const float dayColumn = plotWidth / 7.0f;
+        const float barWidth = std::min(26.0f * s, dayColumn * 0.4f);
         draw->AddLine(ImVec2(plot.x, floorY), ImVec2(plot.x + plotWidth, floorY), Rgba(palette_.hairline), 1.0f);
         for (std::size_t index = 0; index < statistics_.week.size() && index < 7; ++index) {
             const DailyStat& day = statistics_.week[index];
-            const float center = plot.x + column * (static_cast<float>(index) + 0.5f);
+            const float center = plot.x + dayColumn * (static_cast<float>(index) + 0.5f);
             const bool today = index + 1 == statistics_.week.size();
             if (day.answered > 0) {
                 const float barHeight = std::max(3.0f * s, barMax * day.answered / peak);
                 draw->AddRectFilled(ImVec2(center - barWidth * 0.5f, floorY - barHeight),
                     ImVec2(center + barWidth * 0.5f, floorY),
                     Rgba(today ? palette_.accent : WithAlpha(palette_.accent, 0.42f)),
-                    5.0f * s, ImDrawFlags_RoundCornersTop);
+                    4.0f * s, ImDrawFlags_RoundCornersTop);
                 char count[16];
                 std::snprintf(count, sizeof(count), "%d", day.answered);
                 DrawCentered(draw, fonts_.caption, captionSize, center, floorY - barHeight - labelHeight,
@@ -2381,14 +2712,13 @@ void App::RenderStatistics(const Layout& layout) {
             }
         }
     }
-    ImGui::EndChild();
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor();
+    ImGui::SetCursorScreenPos(ImVec2(plot.x, plot.y + (fonts_.caption->FontSize * 1.36f) * 2.0f
+        + 72.0f * s + 6.0f * s + 6.0f * s + (fonts_.caption->FontSize * 1.36f)));
+    rule();
 
     // Speed by subject, topic and difficulty. Years of practice fill this
     // table with hundreds of rows, so it can be narrowed to one subject and
     // is ordered by how much was practised.
-    ImGui::Dummy(ImVec2(0.0f, 14.0f * s));
     ImGui::TextUnformatted(Text(T_SkillTitle));
     ImGui::TextDisabled("%s", Text(T_SkillNote));
     if (statistics_.topics.empty()) {
@@ -2419,37 +2749,53 @@ void App::RenderStatistics(const Layout& layout) {
         for (const TopicStat* stat : rows) {
             if (stat->recentSamples > 0) slowest = std::max(slowest, stat->recentMedianSeconds);
         }
-        if (!rows.empty() && ImGui::BeginTable("Skills", 7, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
-            ImGui::TableSetupColumn(Text(T_Topic));
-            ImGui::TableSetupColumn(Text(T_Level));
-            ImGui::TableSetupColumn(Text(T_StatCount));
-            ImGui::TableSetupColumn(Text(T_FirstTryRate));
-            ImGui::TableSetupColumn(Text(T_HistoryMedian));
-            ImGui::TableSetupColumn(Text(T_RecentMedian));
-            ImGui::TableSetupColumn(Text(T_Trend));
-            ImGui::TableHeadersRow();
+        if (!rows.empty() && ImGui::BeginTable("Skills", 7,
+            ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_BordersOuterH)) {
+            const char* const headings[] = { Text(T_Topic), Text(T_Level), Text(T_StatCount),
+                Text(T_FirstTryRate), Text(T_HistoryMedian), Text(T_RecentMedian), Text(T_Trend) };
+            const bool right[] = { false, true, true, true, true, false, false };
+            ImGui::TableSetupColumn(headings[0], ImGuiTableColumnFlags_None, 2.2f);
+            ImGui::TableSetupColumn(headings[1], ImGuiTableColumnFlags_None, 0.8f);
+            ImGui::TableSetupColumn(headings[2], ImGuiTableColumnFlags_None, 0.9f);
+            ImGui::TableSetupColumn(headings[3], ImGuiTableColumnFlags_None, 1.2f);
+            ImGui::TableSetupColumn(headings[4], ImGuiTableColumnFlags_None, 1.3f);
+            ImGui::TableSetupColumn(headings[5], ImGuiTableColumnFlags_None, 1.8f);
+            ImGui::TableSetupColumn(headings[6], ImGuiTableColumnFlags_None, 1.2f);
+            HeaderRow(headings, 7, palette_.muted, right);
             for (const TopicStat* row : rows) {
                 const TopicStat& stat = *row;
+                char text[48];
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn(); ImGui::TextUnformatted(TopicLabel(stat.subject, stat.topic).c_str());
-                ImGui::TableNextColumn(); ImGui::Text("%d", stat.difficulty);
-                ImGui::TableNextColumn(); ImGui::Text("%d", stat.answered);
                 ImGui::TableNextColumn();
-                if (stat.firstTry > 0) ImGui::Text("%.0f%%", 100.0 * stat.firstTryCorrect / stat.firstTry);
-                else ImGui::TextDisabled("%s", Text(T_Dash));
+                std::snprintf(text, sizeof(text), "%d", stat.difficulty);
+                CellRight(text);
                 ImGui::TableNextColumn();
-                if (stat.samples > 0) ImGui::Text(Text(T_Seconds), stat.medianSeconds);
-                else ImGui::TextDisabled("%s", Text(T_Dash));
+                std::snprintf(text, sizeof(text), "%d", stat.answered);
+                CellRight(text);
+                ImGui::TableNextColumn();
+                if (stat.firstTry > 0) {
+                    std::snprintf(text, sizeof(text), "%.0f%%", 100.0 * stat.firstTryCorrect / stat.firstTry);
+                    CellRight(text);
+                } else {
+                    CellRight(Text(T_Dash), true);
+                }
+                ImGui::TableNextColumn();
+                if (stat.samples > 0) {
+                    std::snprintf(text, sizeof(text), Text(T_Seconds), stat.medianSeconds);
+                    CellRight(text);
+                } else {
+                    CellRight(Text(T_Dash), true);
+                }
                 ImGui::TableNextColumn();
                 if (stat.recentSamples > 0) {
                     ImGui::Text(Text(T_Seconds), stat.recentMedianSeconds);
                     // A bar makes the slowest specialisations obvious at a glance.
                     const float barWidth = std::min(ImGui::GetContentRegionAvail().x, 96.0f * s);
                     const ImVec2 bar = ImGui::GetCursorScreenPos();
-                    const float barHeight = 4.0f * s;
+                    const float barHeight = 3.0f * s;
                     const float filled = barWidth * static_cast<float>(
                         std::min(1.0, stat.recentMedianSeconds / slowest));
-                    ImDrawList* draw = ImGui::GetWindowDrawList();
                     draw->AddRectFilled(bar, ImVec2(bar.x + barWidth, bar.y + barHeight),
                         Rgba(palette_.hairline), barHeight * 0.5f);
                     draw->AddRectFilled(bar, ImVec2(bar.x + filled, bar.y + barHeight),
@@ -2474,17 +2820,10 @@ void App::RenderStatistics(const Layout& layout) {
             ImGui::EndTable();
         }
     }
+    rule();
 
-    ImGui::Dummy(ImVec2(0.0f, 14.0f * s));
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, palette_.surface);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, cardPadding);
-    ImGui::BeginChild("Advice", ImVec2(width, (66.0f + 30.0f * advice_.size()) * s),
-        ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
     ImGui::TextUnformatted(Text(T_AdviceTitle));
     for (const std::string& line : advice_) ImGui::TextColored(palette_.inkSoft, "%s", line.c_str());
-    ImGui::EndChild();
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor();
 
     ImGui::EndChild();
 }
@@ -2493,21 +2832,19 @@ void App::RenderHistory(const Layout& layout) {
     const ImVec2 origin = ImGui::GetWindowPos();
     const float s = uiScale_;
     const ImVec2 padding = ImGui::GetStyle().WindowPadding;
-    ImGui::SetCursorScreenPos(ImVec2(origin.x + layout.left - padding.x, origin.y + layout.top - padding.y));
-    // Child windows ignore WindowPadding unless this flag is set; without it
-    // the page text sits flush against the left edge.
-    ImGui::BeginChild("MainContent",
-        ImVec2(layout.width + padding.x * 2.0f, ImGui::GetWindowHeight() - layout.top + padding.y),
-        ImGuiChildFlags_AlwaysUseWindowPadding);
-    const float width = ImGui::GetContentRegionAvail().x;
+    ImGui::SetCursorScreenPos(ImVec2(origin.x + layout.left, origin.y + layout.top));
+    ImDrawList* draw = ImGui::GetWindowDrawList();
 
     ImGui::PushFont(fonts_.heading);
     ImGui::TextUnformatted(Text(T_HistoryTitle));
     ImGui::PopFont();
+    // Every line starts at the page's left edge, wherever the line above it ended.
+    ImGui::SetCursorPosX(layout.left);
     ImGui::TextDisabled("%s", Text(T_HistoryNote));
 
     // Filters: subject, a topic of that subject, result and time range. Each
-    // one says what it filters when nothing is filtered.
+    // one says what it filters when nothing is filtered. A filter is a line to
+    // write on, with nothing filled in behind it.
     std::vector<const char*> subjects;
     subjects.push_back(Text(T_AllSubjects));
     for (int index = 1; index <= kSubjectCount; ++index) {
@@ -2534,23 +2871,37 @@ void App::RenderHistory(const Layout& layout) {
     const char* const results[] = { Text(T_AllResults), Text(T_Correct), Text(T_Wrong), Text(T_FilterSkipped) };
     const char* const ranges[] = { Text(T_AllTime), Text(T_Last7), Text(T_Last30) };
 
-    ImGui::SetNextItemWidth(130.0f * s);
-    if (ImGui::Combo("##historySubject", &historySubject_, subjects.data(),
-        static_cast<int>(subjects.size()))) {
+    const auto select = [&](const char* id, int* current, const char* const* items, int count, float width) {
+        const ImVec4 nothing(0.0f, 0.0f, 0.0f, 0.0f);
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, nothing);
+        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, nothing);
+        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, nothing);
+        ImGui::PushStyleColor(ImGuiCol_Text, palette_.inkSoft);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 7.0f * s));
+        ImGui::SetNextItemWidth(width * s);
+        const bool changed = ImGui::Combo(id, current, items, count);
+        const ImVec2 fieldMin = ImGui::GetItemRectMin();
+        const ImVec2 fieldMax = ImGui::GetItemRectMax();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor(4);
+        draw->AddLine(ImVec2(fieldMin.x, fieldMax.y), ImVec2(fieldMax.x, fieldMax.y), Rgba(palette_.hairline), 1.0f);
+        return changed;
+    };
+    const float rowTop = ImGui::GetCursorPosY();
+    ImGui::SetCursorPosX(layout.left);
+    if (select("##historySubject", &historySubject_, subjects.data(), static_cast<int>(subjects.size()), 142.0f)) {
         historyTopic_ = 0;
         RefreshHistory();
     }
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(150.0f * s);
-    if (ImGui::Combo("##historyTopic", &historyTopic_, topics.data(), static_cast<int>(topics.size()))) {
+    ImGui::SameLine(0.0f, 26.0f * s);
+    if (select("##historyTopic", &historyTopic_, topics.data(), static_cast<int>(topics.size()), 162.0f)) {
         RefreshHistory();
     }
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(120.0f * s);
-    if (ImGui::Combo("##historyResult", &historyResult_, results, 4)) RefreshHistory();
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(130.0f * s);
-    if (ImGui::Combo("##historyRange", &historyRange_, ranges, 3)) RefreshHistory();
+    ImGui::SameLine(0.0f, 26.0f * s);
+    if (select("##historyResult", &historyResult_, results, 4, 132.0f)) RefreshHistory();
+    ImGui::SameLine(0.0f, 26.0f * s);
+    if (select("##historyRange", &historyRange_, ranges, 3, 142.0f)) RefreshHistory();
+    const float filtersEnd = ImGui::GetItemRectMax().x - origin.x;
     const auto matches = [&](const AttemptRecord& record) {
         if (historySubject_ > 0 && static_cast<int>(record.question.subject) != historySubject_) return false;
         if (historyTopic_ > 0 && record.question.topic != topicIds[historyTopic_]) return false;
@@ -2564,20 +2915,53 @@ void App::RenderHistory(const Layout& layout) {
     for (const AttemptRecord& record : history_) {
         if (matches(record)) ++visible;
     }
-    ImGui::TextDisabled(Text(T_HistoryCount), visible);
+    // The count closes the row of filters, at its far end, when there is room
+    // for it there; otherwise it takes a line of its own.
+    char count[160];
+    std::snprintf(count, sizeof(count), Text(T_HistoryCount), visible);
+    const float countWidth = TextWidth(ImGui::GetFont(), ImGui::GetFontSize(), count);
+    const float rowBottom = rowTop + ImGui::GetFrameHeight();
+    if (filtersEnd + 24.0f * s + countWidth <= layout.left + layout.width) {
+        ImGui::SameLine();
+        ImGui::SetCursorPos(ImVec2(layout.left + layout.width - countWidth, rowTop + 7.0f * s));
+        ImGui::TextDisabled("%s", count);
+        ImGui::SetCursorPosY(rowBottom);
+    } else {
+        ImGui::SetCursorPos(ImVec2(layout.left, rowBottom));
+        ImGui::TextDisabled("%s", count);
+    }
+    ImGui::Dummy(ImVec2(0.0f, 10.0f * s));
 
-    const float tableHeight = std::max(220.0f * s, ImGui::GetContentRegionAvail().y * 0.7f);
-    if (ImGui::BeginTable("Attempts", 8, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg
-        | ImGuiTableFlags_ScrollY, ImVec2(width, tableHeight))) {
-        ImGui::TableSetupColumn(Text(T_Time));
-        ImGui::TableSetupColumn(Text(T_Question));
-        ImGui::TableSetupColumn(Text(T_Topic));
-        ImGui::TableSetupColumn(Text(T_YourAnswer));
-        ImGui::TableSetupColumn(Text(T_Result));
-        ImGui::TableSetupColumn(Text(T_FirstTry));
-        ImGui::TableSetupColumn(Text(T_Elapsed));
-        ImGui::TableSetupColumn(Text(T_Xp));
-        ImGui::TableHeadersRow();
+    // The title and the filters stay where they are; the record scrolls under
+    // them, in the only scrollbar on the page. The child starts one padding to
+    // the left, so its content lines up with the title above it.
+    ImGui::SetCursorScreenPos(ImVec2(origin.x + layout.left - padding.x,
+        ImGui::GetCursorScreenPos().y - padding.y));
+    // Child windows ignore WindowPadding unless this flag is set; without it
+    // the page text sits flush against the left edge.
+    ImGui::BeginChild("MainContent",
+        ImVec2(layout.width + padding.x * 2.0f, ImGui::GetContentRegionAvail().y + padding.y),
+        ImGuiChildFlags_AlwaysUseWindowPadding);
+    const float width = ImGui::GetContentRegionAvail().x;
+
+    if (visible == 0) {
+        ImGui::TextDisabled("%s", Text(T_HistoryEmpty));
+    }
+    if (visible > 0 && ImGui::BeginTable("Attempts", 8,
+        ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_BordersOuterH)) {
+        const char* const headings[] = { Text(T_Time), Text(T_Question), Text(T_Topic), Text(T_YourAnswer),
+            Text(T_Result), Text(T_FirstTry), Text(T_Elapsed), Text(T_Xp) };
+        const bool right[] = { false, false, false, true, false, false, true, true };
+        ImGui::TableSetupColumn(headings[0], ImGuiTableColumnFlags_None, 1.3f);
+        ImGui::TableSetupColumn(headings[1], ImGuiTableColumnFlags_None, 2.6f);
+        ImGui::TableSetupColumn(headings[2], ImGuiTableColumnFlags_None, 2.0f);
+        ImGui::TableSetupColumn(headings[3], ImGuiTableColumnFlags_None, 1.2f);
+        ImGui::TableSetupColumn(headings[4], ImGuiTableColumnFlags_None, 0.9f);
+        ImGui::TableSetupColumn(headings[5], ImGuiTableColumnFlags_None, 0.8f);
+        ImGui::TableSetupColumn(headings[6], ImGuiTableColumnFlags_None, 1.0f);
+        ImGui::TableSetupColumn(headings[7], ImGuiTableColumnFlags_None, 0.8f);
+        HeaderRow(headings, 8, palette_.muted, right);
+        char text[64];
         int displayed = 0;
         for (const AttemptRecord& record : history_) {
             if (!matches(record)) continue;
@@ -2587,8 +2971,11 @@ void App::RenderHistory(const Layout& layout) {
             ImGui::TableNextColumn();
             ImGui::TextUnformatted(TopicLabel(record.question.subject, record.question.topic).c_str());
             ImGui::TableNextColumn();
-            if (record.skipped) ImGui::TextDisabled("%s", Text(T_Dash));
-            else ImGui::TextUnformatted(NumberText(record.givenAnswer).c_str());
+            if (record.skipped) {
+                CellRight(Text(T_Dash), true);
+            } else {
+                CellRight(NumberText(record.givenAnswer).c_str());
+            }
             ImGui::TableNextColumn();
             if (record.skipped) {
                 ImGui::TextColored(palette_.muted, "%s", Text(T_FilterSkipped));
@@ -2597,31 +2984,48 @@ void App::RenderHistory(const Layout& layout) {
                     record.correct ? Text(T_Correct) : Text(T_Wrong));
             }
             ImGui::TableNextColumn(); ImGui::Text("%s", record.firstTry ? Text(T_Yes) : Text(T_No));
-            ImGui::TableNextColumn(); ImGui::Text(Text(T_Seconds), record.elapsedSeconds);
-            ImGui::TableNextColumn(); ImGui::Text("%+d", record.xpEarned);
+            ImGui::TableNextColumn();
+            std::snprintf(text, sizeof(text), Text(T_Seconds), record.elapsedSeconds);
+            CellRight(text);
+            ImGui::TableNextColumn();
+            std::snprintf(text, sizeof(text), "%+d", record.xpEarned);
+            CellRight(text);
             if (++displayed >= 200) break;
         }
         ImGui::EndTable();
     }
 
-    ImGui::Dummy(ImVec2(0.0f, 10.0f * s));
+    // What was done in one sitting, most recent first.
+    ImGui::Dummy(ImVec2(0.0f, 22.0f * s));
     ImGui::TextUnformatted(Text(T_SessionsTitle));
     if (statistics_.recentSessions.empty()) {
         ImGui::TextDisabled("%s", Text(T_SessionsEmpty));
     }
-    if (ImGui::BeginTable("Sessions", 5, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
-        ImGui::TableSetupColumn(Text(T_StartTime));
-        ImGui::TableSetupColumn(Text(T_SubmittedCorrect));
-        ImGui::TableSetupColumn(Text(T_Duration));
-        ImGui::TableSetupColumn(Text(T_Xp));
-        ImGui::TableSetupColumn(Text(T_Mode));
-        ImGui::TableHeadersRow();
+    // An empty table would show a header over nothing: the note says it all.
+    if (!statistics_.recentSessions.empty()
+        && ImGui::BeginTable("Sessions", 5, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_BordersOuterH)) {
+        const char* const headings[] = { Text(T_StartTime), Text(T_SubmittedCorrect), Text(T_Duration),
+            Text(T_Xp), Text(T_Mode) };
+        const bool right[] = { false, true, true, true, false };
+        ImGui::TableSetupColumn(headings[0], ImGuiTableColumnFlags_None, 1.5f);
+        ImGui::TableSetupColumn(headings[1], ImGuiTableColumnFlags_None, 1.2f);
+        ImGui::TableSetupColumn(headings[2], ImGuiTableColumnFlags_None, 1.0f);
+        ImGui::TableSetupColumn(headings[3], ImGuiTableColumnFlags_None, 0.8f);
+        ImGui::TableSetupColumn(headings[4], ImGuiTableColumnFlags_None, 1.5f);
+        HeaderRow(headings, 5, palette_.muted, right);
+        char text[64];
         for (const SessionRecord& session : statistics_.recentSessions) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn(); ImGui::TextUnformatted(ShortTime(session.startedAt).c_str());
-            ImGui::TableNextColumn(); ImGui::Text("%d / %d", session.answered, session.correct);
-            ImGui::TableNextColumn(); ImGui::Text(Text(T_SecondsWhole), session.durationSeconds);
-            ImGui::TableNextColumn(); ImGui::Text("%+d", session.xpEarned);
+            ImGui::TableNextColumn();
+            std::snprintf(text, sizeof(text), "%d / %d", session.answered, session.correct);
+            CellRight(text);
+            ImGui::TableNextColumn();
+            std::snprintf(text, sizeof(text), Text(T_SecondsWhole), session.durationSeconds);
+            CellRight(text);
+            ImGui::TableNextColumn();
+            std::snprintf(text, sizeof(text), "%+d", session.xpEarned);
+            CellRight(text);
             ImGui::TableNextColumn(); ImGui::TextUnformatted(ModeName(session.mode));
         }
         ImGui::EndTable();

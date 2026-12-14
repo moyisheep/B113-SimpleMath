@@ -73,6 +73,9 @@ private:
         float chipHeight = 34.0f;
         float gap = 10.0f;
         int rows = 1;
+        // When set, nothing is drawn or clicked: the flow only works out how
+        // many rows it needs, so a card can be measured before it is placed.
+        bool measure = false;
 
         void Begin(const Palette& colors, float leftX, float rightX, float topY, float height, float spacing);
         // Draws one chip and reports whether it was clicked. `locked` greys
@@ -84,17 +87,18 @@ private:
         float Bottom() const { return start + rows * chipHeight + (rows - 1) * gap; }
     };
 
-    // One card of the settings page: a title, an optional hint and labelled
-    // groups of chips. Its background is drawn behind whatever the card holds.
+    // One section of the settings page: a title, an optional hint and
+    // labelled groups of chips. Sections are told apart by a hairline, never
+    // by a card around each of them.
     struct Panel {
         App* app = nullptr;
-        ImDrawList* back = nullptr;
         float left = 0.0f;
         float width = 0.0f;
         float top = 0.0f;
         float padX = 0.0f;
         float padY = 0.0f;
         float labelWidth = 0.0f;
+        int sections = 0;
         int groups = 0;
         ChipFlow flow;
 
@@ -116,8 +120,11 @@ private:
     void Celebrate(const ImVec2& anchor, int count, float speed, float seconds, unsigned int seed);
     void RenderHeader(const Layout& layout);
     void RenderPractice(const Layout& layout);
-    // The training settings, beside the question: no page change needed.
-    void RenderTrainingPanel(const Layout& layout);
+    // The training settings as a card over the stage: opened from the label
+    // above the question, gone again as soon as they are not needed.
+    void RenderTrainingPanel();
+    void OpenTrainingPanel();
+    void CloseTrainingPanel();
     void RenderFooter(const Layout& layout);
     void RenderStatistics(const Layout& layout);
     void RenderHistory(const Layout& layout);
@@ -125,7 +132,6 @@ private:
     void RenderSettingsAccount(Panel& panel);
     void RenderSettingsDisplay(Panel& panel);
     void RenderToast(const Layout& layout);
-    float TrainingPanelWidth(float windowWidth) const;
     HeroMetrics MeasureHero(const std::string& expression, const std::string& answer) const;
     std::string ContextLine(const Question& question) const;
     std::vector<std::string> BuildAdvice() const;
@@ -163,7 +169,7 @@ private:
     void SetTopics(std::vector<int> topics);
     void ToggleTopic(int topic);
     void SetOperation(Operation operation);
-    void SetTerms(int terms);
+    void SetTerms(int terms, bool persist = true);
     // `persist` is false while a slider is still being dragged.
     void SetDifficulty(int difficulty, bool persist = true);
     void SetDigits(int digits, bool persist = true);
@@ -208,7 +214,12 @@ private:
     bool backRequested_ = false;
     bool skipRequested_ = false;
     bool trainingPanel_ = false;
-    bool sliderMoved_ = false;
+    double trainingOpenedAt_ = 0.0;
+    // Which slider is being dragged: 0 none, 1 difficulty, 2 digits, 3 terms.
+    int sliderMoved_ = 0;
+    // The context line steps back while the level-up lines are squeezed
+    // against it in a short window.
+    float contextAlpha_ = 1.0f;
     bool wrongHeld_ = false;
     std::string wrongSnapshot_;
     double wrongClearAt_ = 0.0;
@@ -292,6 +303,8 @@ private:
     ImVec2 navCenter_[4]{};
     ImVec2 accountCenter_{0.0f, 0.0f};
     ImVec2 trainingToggleCenter_{0.0f, 0.0f};
+    ImVec2 trainingCardMin_{0.0f, 0.0f};
+    ImVec2 trainingCardMax_{0.0f, 0.0f};
     ImVec2 skipCenter_{0.0f, 0.0f};
 
     // Where the controls of the account page were drawn, for the UI tests.
@@ -381,8 +394,16 @@ public:
     bool TestAdaptive() const { return configuration_.mode == TrainingMode::Continuous; }
     void TestSkip() { SkipCurrentQuestion(); }
     int TestSkipped() const { return session_.skipped(); }
-    void TestTrainingPanel(bool open) { trainingPanel_ = open; }
+    void TestTrainingPanel(bool open) {
+        if (open) {
+            OpenTrainingPanel();
+        } else {
+            CloseTrainingPanel();
+        }
+    }
     bool TestTrainingPanelOpen() const { return trainingPanel_; }
+    ImVec2 TestTrainingCardMin() const { return trainingCardMin_; }
+    ImVec2 TestTrainingCardMax() const { return trainingCardMax_; }
     void TestExportActive() { ExportActiveAccount(); }
     const std::string& TestExportPath() const { return lastExportPath_; }
     void TestSetAutoJudge(bool enabled) { SetAutoJudge(enabled); }

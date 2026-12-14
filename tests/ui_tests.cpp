@@ -7,6 +7,7 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <cfloat>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -206,6 +207,11 @@ struct Harness {
     std::filesystem::path shots;
     std::string pendingShot;
     long long frames = 0;
+    // The pointer the test draws with. The real cursor is never moved: the
+    // position is put into ImGui after the backend has read the system one,
+    // so it always wins, wherever the user's mouse happens to be.
+    bool pointerInside = false;
+    ImVec2 pointer = ImVec2(0.0f, 0.0f);
 
     void Frame() {
         Trace("f" + std::to_string(++frames) + " begin");
@@ -215,6 +221,8 @@ struct Harness {
         }
         ImGui_ImplSDLRenderer3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
+        ImGui::GetIO().AddMousePosEvent(pointerInside ? pointer.x : -FLT_MAX,
+            pointerInside ? pointer.y : -FLT_MAX);
         ImGui::NewFrame();
         app.Render();
         ImGui::Render();
@@ -305,16 +313,25 @@ struct Harness {
         Frame();
     }
 
-    void Click(ImVec2 position) {
-        // The backend may re-read the OS cursor every frame, so move the real
-        // cursor as well as injecting the events.
-        SDL_WarpMouseInWindow(window, position.x, position.y);
+    void MoveTo(ImVec2 position) {
+        pointer = position;
+        pointerInside = true;
         SDL_Event motion{};
         motion.type = SDL_EVENT_MOUSE_MOTION;
         motion.motion.windowID = SDL_GetWindowID(window);
         motion.motion.x = position.x;
         motion.motion.y = position.y;
         ImGui_ImplSDL3_ProcessEvent(&motion);
+    }
+
+    // Takes the pointer out of the window, as if it had left it.
+    void Leave() {
+        pointerInside = false;
+        Frame();
+    }
+
+    void Click(ImVec2 position) {
+        MoveTo(position);
         Frame();
         SDL_Event down{};
         down.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
@@ -335,15 +352,22 @@ struct Harness {
     }
 
     void Hover(ImVec2 position) {
-        SDL_WarpMouseInWindow(window, position.x, position.y);
-        SDL_Event motion{};
-        motion.type = SDL_EVENT_MOUSE_MOTION;
-        motion.motion.windowID = SDL_GetWindowID(window);
-        motion.motion.x = position.x;
-        motion.motion.y = position.y;
-        ImGui_ImplSDL3_ProcessEvent(&motion);
+        MoveTo(position);
         Frame();
         Frame();
+    }
+
+    // Types `wrong` until the automatic judge has taken it, and returns the
+    // part that was typed: a wrong answer is judged as soon as typing more
+    // digits can no longer make it right, which for a decimal answer can be
+    // before its last digit.
+    std::string TypeUntilJudged(const std::string& wrong) {
+        std::size_t index = 0;
+        while (index < wrong.size() && !app.TestWrongHeld()) {
+            Type(wrong.substr(index, 1));
+            ++index;
+        }
+        return wrong.substr(0, index);
     }
 
     void Shot(const std::string& name) {
@@ -498,13 +522,13 @@ void RunChecks(Harness& h) {
     h.Shot("01-start");
 
     Trace("wrong");
-    // Wrong answer of the right length: judged at once, shown shaking, then cleared.
+    // A wrong answer: judged as soon as typing more cannot make it right,
+    // shown shaking, then cleared.
     const smm::Question first = app.TestQuestion();
     const std::string firstExpression = first.Expression();
-    const std::string wrong = WrongTwin(first);
-    h.Type(wrong);
-    Check(app.TestWrongHeld(), "a wrong answer of the right length must be judged at once");
-    Check(app.TestAnswerBuffer() == wrong, "the wrong answer must stay visible while it shakes");
+    const std::string typed = h.TypeUntilJudged(WrongTwin(first));
+    Check(app.TestWrongHeld(), "a wrong answer must be judged at once");
+    Check(!typed.empty() && app.TestAnswerBuffer() == typed, "the wrong answer must stay visible while it shakes");
     Check(app.TestQuestion().Expression() == firstExpression, "a wrong answer must keep the question");
     Check(app.TestAnswered() == 1 && app.TestPending() == 0, "the wrong attempt must be saved at once");
     Check(app.TestXp() == 0, "a wrong answer must not change experience");
@@ -600,22 +624,26 @@ void RunChecks(Harness& h) {
     app.TestSetAutoJudge(true);
 
     Trace("training");
-    // The training settings open beside the question: no page change, and the
-    // question stays where it is.
+    // The training settings open as a card over the stage: no page change, and
+    // the question stays exactly where it is.
+    const ImVec2 heroBefore = app.TestHeroCenter();
     h.Click(app.TestTrainingToggleCenter());
     h.Frames(3);
-    Check(app.TestTrainingPanelOpen() && app.TestPage() == 0, "the training settings must open beside the question");
+    Check(app.TestTrainingPanelOpen() && app.TestPage() == 0, "the training settings must open over the stage");
+    Check(std::fabs(app.TestHeroCenter().x - heroBefore.x) < 0.5f
+        && std::fabs(app.TestHeroCenter().y - heroBefore.y) < 0.5f,
+        "the question must not move when the settings open");
     {
-        ImGuiWindow* panel = nullptr;
+        ImGuiWindow* card = nullptr;
         for (ImGuiWindow* candidate : ImGui::GetCurrentContext()->Windows) {
-            if (std::string(candidate->Name).rfind("SimpleMathRoot/TrainingPanel", 0) == 0) panel = candidate;
+            if (std::string(candidate->Name).rfind("SimpleMathRoot/TrainingCard", 0) == 0) card = candidate;
         }
-        Check(panel != nullptr, "the training settings must exist");
+        Check(card != nullptr, "the training settings must exist");
         int conflicts = 0;
-        if (panel != nullptr) {
-            for (float y = panel->Pos.y + 20; y < panel->Pos.y + panel->Size.y - 10; y += 34) {
+        if (card != nullptr) {
+            for (float y = card->Pos.y + 20; y < card->Pos.y + card->Size.y - 10; y += 34) {
                 Trace("sweep row " + std::to_string(static_cast<int>(y)));
-                for (float x = panel->Pos.x + 20; x < panel->Pos.x + panel->Size.x - 10; x += 35) {
+                for (float x = card->Pos.x + 20; x < card->Pos.x + card->Size.x - 10; x += 35) {
                     h.Hover(ImVec2(x, y));
                     if (ImGui::GetCurrentContext()->DebugDrawIdConflictsCount != 0) ++conflicts;
                 }
@@ -623,17 +651,29 @@ void RunChecks(Harness& h) {
         }
         Check(conflicts == 0, "the training settings must not contain controls with duplicate identifiers");
     }
+    h.Wait(0.3); // the card fades in over 0.16 s
     h.Shot("07a-training-panel");
-    // The question is still answered with the panel open, and the field keeps
-    // the keyboard when the pointer is not on a control.
+    // A click behind the card only closes it: nothing under it answers.
+    h.Click(app.TestNavCenter(1));
+    h.Frames(3);
+    Check(!app.TestTrainingPanelOpen() && app.TestPage() == 0,
+        "a click outside must close the settings and do nothing else");
+    Check(h.AnswerActive(), "closing the training settings must leave the field focused");
+    h.Click(app.TestTrainingToggleCenter());
+    h.Frames(3);
+    Check(app.TestTrainingPanelOpen(), "the training settings must open again");
+    h.Press(SDLK_ESCAPE);
+    h.Frames(2);
+    Check(!app.TestTrainingPanelOpen(), "Escape must close the training settings");
+    // Typing the next answer closes the card, and the digits are not lost.
+    h.Click(app.TestTrainingToggleCenter());
+    h.Frames(3);
     const int answeredWithPanel = app.TestAnswered();
     h.Wait(0.3);
     h.Type(app.TestQuestion().AnswerText());
-    Check(app.TestAnswered() == answeredWithPanel + 1, "the question must be answerable with the settings open");
-    h.Click(app.TestTrainingToggleCenter());
-    h.Frames(3);
-    Check(!app.TestTrainingPanelOpen(), "the training settings must close again");
-    Check(h.AnswerActive(), "closing the training settings must leave the field focused");
+    Check(app.TestAnswered() == answeredWithPanel + 1 && !app.TestTrainingPanelOpen(),
+        "typing an answer must close the settings and answer the question");
+    Check(h.AnswerActive(), "typing must leave the field focused");
 
     Trace("skip");
     // A question that is not known can be passed over: by the button, by Tab.
@@ -641,6 +681,9 @@ void RunChecks(Harness& h) {
         const int answeredBeforeSkip = app.TestAnswered();
         const int xpBeforeSkip = app.TestXp();
         const int streakBeforeSkip = app.TestStreak();
+        // The question just answered is still sliding into place: let the
+        // button it carries come to rest before aiming at it.
+        h.Wait(0.3);
         h.Click(app.TestSkipCenter());
         h.Frames(3);
         Check(app.TestSkipped() == 1, "the skip button must pass over the question");
@@ -822,7 +865,9 @@ void RunChecks(Harness& h) {
     h.Frames(3);
     Check(app.TestTopics().size() == 3, "the chosen operations must be kept");
     std::set<int> operations;
-    for (int index = 0; index < 24; ++index) {
+    // A keystroke lost on its way to the field leaves the same question on
+    // screen, so the loop runs until every operation has had its turn.
+    for (int index = 0; index < 40 && operations.size() < 3; ++index) {
         const smm::Question question = app.TestQuestion();
         Check(question.subject == smm::Subject::Arithmetic && question.topic >= 1 && question.topic <= 3,
             "only the chosen operations may come up");
@@ -972,9 +1017,10 @@ void RunChecks(Harness& h) {
     Check(h.AnswerActive(), "small window: the field must stay active");
     h.Shot("13-small");
     app.TestTrainingPanel(true);
-    h.Frames(3);
-    Check(app.TestSlotMax().x <= width && app.TestSlotMin().x >= 0.0f,
-        "small window: the answer field must stay visible with the training settings open");
+    h.Wait(0.3); // the card fades in over 0.16 s
+    Check(app.TestTrainingCardMin().x >= 0.0f && app.TestTrainingCardMin().y >= 0.0f
+        && app.TestTrainingCardMax().x <= width && app.TestTrainingCardMax().y <= height,
+        "small window: the training settings must fit inside the window");
     h.Shot("13d-small-training");
     app.TestTrainingPanel(false);
     h.Frames(3);
@@ -996,95 +1042,163 @@ void RunChecks(Harness& h) {
     Check(h.AnswerActive(), "small window: the field must stay active after the settings");
 }
 
-// A quick look at the layout at any scale and window size, without the full
-// run: SMM_LAYOUT_SHOTS=1 SMM_SCALE=1.5 SMM_WINDOW=920x640. The shots are
-// saved next to the others, with an "L" in front of the name.
+// A quick look at every page at any scale and window size, without the full
+// run: SMM_LAYOUT_SHOTS=1 SMM_SCALE=1.5 SMM_WINDOW=920x640. No checks are
+// made, so a run takes a few seconds. The shots are saved next to the
+// others, with an "L" in front of the name.
 void RunLayoutShots(Harness& h) {
     smm::App& app = h.app;
     h.WaitForFocus();
     h.Frames(6);
     h.Wait(0.4);
     h.Shot("L01-start");
-    const std::string answer = app.TestQuestion().AnswerText();
-    h.Type(answer.substr(0, answer.size() / 2));
-    h.Frames(2);
-    h.Shot("L02-typed");
-    // An answer with decimals, typed in full: the box has to show all of it.
-    app.TestSetSubject(smm::Subject::Arithmetic, 0);
-    app.TestSetDifficulty(5);
-    for (int index = 0; index < 80 && app.TestQuestion().exact; ++index) {
+
+    // A little history, so the statistics and the record have something to show.
+    for (int index = 0; index < 24; ++index) {
+        h.Wait(0.2);
+        if (index % 7 == 5) {
+            h.TypeUntilJudged(WrongTwin(app.TestQuestion()));
+            h.Wait(0.45);
+        } else if (index % 11 == 9) {
+            h.Wait(0.2);
+            h.Click(app.TestSkipCenter());
+            h.Frames(2);
+            h.Leave();
+        } else {
+            h.Type(app.TestQuestion().AnswerText());
+        }
+    }
+    h.Wait(0.3);
+    h.Shot("L02-answered");
+
+    // A level up, for the banner and its celebration.
+    for (int index = 0; index < 60 && !app.TestBannerVisible(); ++index) {
         h.Wait(0.25);
         h.Type(app.TestQuestion().AnswerText());
     }
-    h.Wait(0.4);
-    h.Type(app.TestQuestion().AnswerText());
-    h.Wait(0.4);
-    // A long chain of terms.
+    h.Wait(0.5);
+    h.Shot("L03-level-up");
+    h.Wait(3.0);
+
+    auto page = [&](int index) {
+        h.Click(app.TestNavCenter(index));
+        h.Frames(3);
+        h.Leave();
+        h.Frames(2);
+    };
+    auto training = [&](bool open) {
+        app.TestTrainingPanel(open);
+        h.Frames(3);
+    };
+    auto language = [&](smm::Language value) {
+        app.TestSetLanguage(value);
+        h.Frames(3);
+    };
+
+    // Default window, Chinese, then English.
+    page(0);
+    training(true);
+    h.Wait(0.3);
+    h.Shot("L04-training");
+    language(smm::Language::English);
+    h.Shot("L05-training-en");
+    language(smm::Language::Chinese);
+    training(false);
+    h.Frames(3);
+    page(3);
+    h.Shot("L06-settings-account");
+    app.TestSetSettingsTab(1);
+    h.Frames(3);
+    h.Shot("L07-settings-display");
+    app.TestSetSettingsTab(0);
+    h.Frames(2);
+    language(smm::Language::English);
+    h.Shot("L08-settings-account-en");
+    app.TestSetSettingsTab(1);
+    h.Frames(3);
+    h.Shot("L09-settings-display-en");
+    app.TestSetSettingsTab(0);
+    h.Frames(2);
+    language(smm::Language::Chinese);
+    page(1);
+    h.Shot("L10-statistics");
+    language(smm::Language::English);
+    h.Shot("L11-statistics-en");
+    language(smm::Language::Chinese);
+    page(2);
+    h.Shot("L12-history");
+    language(smm::Language::English);
+    h.Shot("L13-history-en");
+    language(smm::Language::Chinese);
+
+    // Long questions.
+    page(0);
     app.TestSetTopics(smm::Subject::Arithmetic, { static_cast<int>(smm::Operation::Addition) });
     app.TestSetTerms(6);
     app.TestSetDifficulty(6);
     h.Wait(0.5);
-    h.Shot("L03-terms");
+    h.Shot("L14-terms");
     app.TestSetTerms(0);
     app.TestSetOperation(smm::Operation::Sequence);
     app.TestSetDifficulty(10);
     h.Wait(0.5);
-    h.Shot("L04-long");
+    h.Shot("L15-long");
     app.TestSetOperation(smm::Operation::Mixed);
     app.TestSetDifficulty(3);
     h.Wait(0.5);
-    app.TestTrainingPanel(true);
-    h.Frames(3);
-    h.Shot("L05-training");
-    app.TestSetLanguage(smm::Language::English);
-    h.Frames(3);
-    h.Shot("L06-training-en");
-    app.TestSetLanguage(smm::Language::Chinese);
-    h.Frames(2);
-    app.TestTrainingPanel(false);
-    h.Frames(3);
-    h.Click(app.TestNavCenter(3));
-    h.Frames(3);
-    for (int tab = 0; tab < 2; ++tab) {
-        app.TestSetSettingsTab(tab);
-        h.Frames(3);
-        h.Shot("L07-settings-" + std::to_string(tab));
-    }
-    app.TestSetLanguage(smm::Language::English);
-    h.Frames(3);
-    for (int tab = 0; tab < 2; ++tab) {
-        app.TestSetSettingsTab(tab);
-        h.Frames(3);
-        h.Shot("L08-settings-en-" + std::to_string(tab));
-    }
-    app.TestSetLanguage(smm::Language::Chinese);
-    h.Frames(2);
-    h.Click(app.TestNavCenter(0));
-    h.Frames(3);
-    h.Click(app.TestNavCenter(1));
-    h.Frames(3);
-    h.Shot("L09-statistics");
-    h.Click(app.TestNavCenter(2));
-    h.Frames(3);
-    h.Shot("L10-history");
-    h.Click(app.TestNavCenter(0));
-    h.Frames(3);
-    app.TestSwitchAccount(u8"这是一个很长的账号名字");
-    h.Wait(0.5);
-    h.Shot("L11-long-name");
+
+    // Smallest window.
     SDL_SetWindowSize(h.window, static_cast<int>(720 * h.scale), static_cast<int>(560 * h.scale));
     h.Wait(0.5);
-    h.Shot("L12-small");
-    app.TestTrainingPanel(true);
+    h.Shot("L16-small-practice");
+    training(true);
+    h.Wait(0.3);
+    h.Shot("L17-small-training");
+    training(false);
     h.Frames(3);
-    h.Shot("L13-small-training");
-    app.TestTrainingPanel(false);
+    page(3);
+    h.Shot("L18-small-settings");
+    app.TestSetSettingsTab(1);
+    h.Frames(3);
+    h.Shot("L19-small-settings-display");
+    app.TestSetSettingsTab(0);
     h.Frames(2);
-    h.Click(app.TestNavCenter(3));
+    page(1);
+    h.Shot("L20-small-statistics");
+    page(2);
+    h.Shot("L21-small-history");
+    page(0);
+    SDL_SetWindowSize(h.window, static_cast<int>(920 * h.scale), static_cast<int>(640 * h.scale));
+    h.Wait(0.5);
+
+    // Dark theme.
+    app.TestSetDark(true);
     h.Frames(3);
-    h.Shot("L14-small-settings");
-    h.Click(app.TestNavCenter(0));
+    h.Shot("L22-dark-practice");
+    training(true);
+    h.Wait(0.3);
+    h.Shot("L23-dark-training");
+    training(false);
     h.Frames(3);
+    page(3);
+    h.Shot("L24-dark-settings");
+    page(1);
+    h.Shot("L25-dark-statistics");
+    page(2);
+    h.Shot("L26-dark-history");
+    page(0);
+    app.TestSetDark(false);
+    h.Frames(3);
+
+    // An empty account with a long name: what the pages show with no data.
+    app.TestSwitchAccount(u8"这是一个很长的账号名字");
+    h.Wait(0.5);
+    h.Shot("L27-long-name");
+    page(1);
+    h.Shot("L28-empty-statistics");
+    page(2);
+    h.Shot("L29-empty-history");
+    page(0);
 }
 
 } // namespace
@@ -1149,6 +1263,11 @@ static int RunTests() {
     {
         ImGui::CreateContext();
         ImGui::GetIO().IniFilename = nullptr;
+        // Every event is taken in the frame it arrives in. With trickling (the
+        // default) the mouse-position event the backend queues every frame
+        // would hold a typed character back for one frame, and a check that
+        // follows typing would see the box one character short.
+        ImGui::GetIO().ConfigInputTrickleEventQueue = false;
         ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
         ImGui_ImplSDLRenderer3_Init(renderer);
         Harness h;
@@ -1187,6 +1306,11 @@ static int RunTests() {
         // Restart on the same data: experience and settings must be intact.
         ImGui::CreateContext();
         ImGui::GetIO().IniFilename = nullptr;
+        // Every event is taken in the frame it arrives in. With trickling (the
+        // default) the mouse-position event the backend queues every frame
+        // would hold a typed character back for one frame, and a check that
+        // follows typing would see the box one character short.
+        ImGui::GetIO().ConfigInputTrickleEventQueue = false;
         ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
         ImGui_ImplSDLRenderer3_Init(renderer);
         Harness h;
