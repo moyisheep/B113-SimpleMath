@@ -33,21 +33,6 @@ private:
     sqlite3_stmt* statement_ = nullptr;
 };
 
-Operation ParseOperation(const char* value) {
-    const std::string key = value ? value : "";
-    if (key == "addition") return Operation::Addition;
-    if (key == "subtraction") return Operation::Subtraction;
-    if (key == "multiplication") return Operation::Multiplication;
-    if (key == "division") return Operation::Division;
-    if (key == "square") return Operation::Square;
-    if (key == "square_root") return Operation::SquareRoot;
-    if (key == "percentage") return Operation::Percentage;
-    if (key == "sequence") return Operation::Sequence;
-    if (key == "circle") return Operation::Circle;
-    if (key == "cube") return Operation::Cube;
-    return Operation::Mixed;
-}
-
 TrainingMode ParseMode(const char* value) {
     const std::string key = value ? value : "";
     if (key == "sprint") return TrainingMode::Sprint;
@@ -463,8 +448,12 @@ bool Database::BeginSession(const TrainingSettings& settings) {
     if (!session.Valid()) return false;
     sqlite3_bind_int64(session.get(), 1, activeProfileId_);
     sqlite3_bind_text(session.get(), 2, ModeKey(settings.mode), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(session.get(), 3, settings.topics.size() == 1 ? TopicKey(settings.topics.front())
-        : SubjectKey(settings.subject), -1, SQLITE_TRANSIENT);
+    // One operation on its own is named; anything else is a mixed session.
+    std::string operation = "mixed";
+    for (int index = 0; index < kOperationCount; ++index) {
+        if (settings.operationMask == (1 << index)) operation = OperationAt(index).key;
+    }
+    sqlite3_bind_text(session.get(), 3, operation.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_int(session.get(), 4, settings.difficulty);
     if (sqlite3_step(session.get()) != SQLITE_DONE) {
         lastError_ = sqlite3_errmsg(database_);
@@ -486,11 +475,14 @@ bool Database::SaveAttempt(const Attempt& attempt, int xpDelta, int streak) {
         if (!item.Valid()) break;
         const std::string expression = attempt.question.Expression();
         sqlite3_bind_int64(item.get(), 1, activeSessionId_);
-        sqlite3_bind_int(item.get(), 2, attempt.question.left);
-        sqlite3_bind_int(item.get(), 3, attempt.question.right);
+        // The two operand columns of older versions now carry what a question
+        // needs to come back: how many operands it had, and the base its
+        // answer was typed in (only a radix question has one).
+        sqlite3_bind_int(item.get(), 2, attempt.question.terms);
+        sqlite3_bind_int(item.get(), 3, attempt.question.answerBase);
         sqlite3_bind_text(item.get(), 4, expression.c_str(), -1, SQLITE_TRANSIENT);
-        const bool arithmetic = attempt.question.topic >= 1 && attempt.question.topic <= kOperationCount;
-        sqlite3_bind_text(item.get(), 5, arithmetic ? OperationKey(attempt.question.operation) : "topic",
+        const bool arithmetic = IsOperation(attempt.question.topic);
+        sqlite3_bind_text(item.get(), 5, arithmetic ? TopicKey(attempt.question.topic) : "topic",
             -1, SQLITE_TRANSIENT);
         sqlite3_bind_int(item.get(), 6, attempt.question.difficulty);
         sqlite3_bind_int(item.get(), 7, attempt.question.digits);
@@ -502,7 +494,7 @@ bool Database::SaveAttempt(const Attempt& attempt, int xpDelta, int streak) {
         sqlite3_bind_int(item.get(), 13, attempt.firstTry ? 1 : 0);
         sqlite3_bind_int(item.get(), 14, attempt.retryCount);
         sqlite3_bind_int64(item.get(), 15, attempt.eventId);
-        sqlite3_bind_int(item.get(), 16, static_cast<int>(attempt.question.subject));
+        sqlite3_bind_int(item.get(), 16, static_cast<int>(TopicSubject(attempt.question.topic)));
         sqlite3_bind_int(item.get(), 17, attempt.question.topic);
         sqlite3_bind_int64(item.get(), 18, activeProfileId_);
         sqlite3_bind_int(item.get(), 19, attempt.skipped ? 1 : 0);
@@ -575,11 +567,10 @@ std::vector<AttemptRecord> Database::LoadRecentAttempts(int limit, int days) {
     while (sqlite3_step(statement.get()) == SQLITE_ROW) {
         AttemptRecord record;
         record.createdAt = ColumnText(statement.get(), 0);
-        record.question.left = sqlite3_column_int(statement.get(), 1);
-        record.question.right = sqlite3_column_int(statement.get(), 2);
+        record.question.terms = sqlite3_column_int(statement.get(), 1);
+        record.question.answerBase = 0;
         record.question.answer = sqlite3_column_double(statement.get(), 3);
         record.question.exact = std::floor(record.question.answer) == record.question.answer;
-        record.question.operation = ParseOperation(ColumnText(statement.get(), 4));
         record.question.difficulty = sqlite3_column_int(statement.get(), 5);
         record.question.digits = sqlite3_column_int(statement.get(), 6);
         record.givenAnswer = sqlite3_column_double(statement.get(), 7);
@@ -589,8 +580,10 @@ std::vector<AttemptRecord> Database::LoadRecentAttempts(int limit, int days) {
         record.elapsedSeconds = sqlite3_column_double(statement.get(), 11);
         record.xpEarned = sqlite3_column_int(statement.get(), 12);
         record.storedExpression = ColumnText(statement.get(), 13);
-        record.question.subject = static_cast<Subject>(sqlite3_column_int(statement.get(), 14));
         record.question.topic = sqlite3_column_int(statement.get(), 15);
+        if (record.question.topic == kOpRadix) {
+            record.question.answerBase = sqlite3_column_int(statement.get(), 2);
+        }
         record.skipped = sqlite3_column_int(statement.get(), 16) != 0;
         // History shows the text that was saved with the attempt.
         record.question.prompt = record.storedExpression;
@@ -804,25 +797,23 @@ std::vector<Question> Database::LoadReviewQuestions(int limit) {
     std::vector<Question> questions;
     if (!database_) return questions;
     Statement statement(database_,
-        "SELECT expression,subject,topic,operation,difficulty,correct_answer,left_operand,right_operand "
-        "FROM attempts WHERE profile_id=? AND is_correct=0 GROUP BY expression ORDER BY MAX(id) DESC LIMIT ?;");
+        "SELECT expression,topic,difficulty,correct_answer,left_operand,right_operand "
+        "FROM attempts WHERE profile_id=? AND is_correct=0 AND topic IN (1,2,3,4,6,11,12) "
+        "GROUP BY expression ORDER BY MAX(id) DESC LIMIT ?;");
     if (!statement.Valid()) return questions;
     sqlite3_bind_int64(statement.get(), 1, activeProfileId_);
     sqlite3_bind_int(statement.get(), 2, std::max(1, std::min(100, limit)));
     while (sqlite3_step(statement.get()) == SQLITE_ROW) {
         Question question;
-        question.subject = static_cast<Subject>(sqlite3_column_int(statement.get(), 1));
-        question.topic = sqlite3_column_int(statement.get(), 2);
-        question.operation = ParseOperation(ColumnText(statement.get(), 3));
-        question.difficulty = sqlite3_column_int(statement.get(), 4);
-        question.answer = sqlite3_column_double(statement.get(), 5);
+        question.topic = sqlite3_column_int(statement.get(), 1);
+        question.difficulty = sqlite3_column_int(statement.get(), 2);
+        question.answer = sqlite3_column_double(statement.get(), 3);
         question.exact = std::floor(question.answer) == question.answer;
-        question.left = sqlite3_column_int(statement.get(), 6);
-        question.right = sqlite3_column_int(statement.get(), 7);
+        question.terms = sqlite3_column_int(statement.get(), 4);
+        if (question.topic == kOpRadix) question.answerBase = sqlite3_column_int(statement.get(), 5);
         const std::string expression = ColumnText(statement.get(), 0);
-        // The question is shown exactly as it was asked. A multi-step
-        // expression cannot be rebuilt from two operands, so the saved text
-        // is what counts for every kind of question.
+        // The question is shown exactly as it was asked: the saved text is
+        // what counts for every kind of question.
         question.prompt = expression;
         questions.push_back(question);
     }

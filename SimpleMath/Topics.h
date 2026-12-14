@@ -9,11 +9,10 @@ namespace smm {
 
 struct Question;
 
-// The fields a question can come from. Arithmetic is the plain four-rules
-// training; every other subject contributes the kinds of numeric calculations
-// that come up in it. Nothing but numbers and operators is ever shown.
+// What an answer was about, as stored with every attempt. Only arithmetic is
+// still asked; the others stay so that older answers keep their name.
 enum class Subject : int {
-    Mixed = 0, // every unlocked subject
+    Mixed = 0,
     Arithmetic = 1,
     Units = 2,
     Geometry = 3,
@@ -26,50 +25,82 @@ enum class Subject : int {
     Statistics = 10
 };
 
-constexpr int kSubjectCount = 10; // concrete subjects, Arithmetic to Statistics
+constexpr int kSubjectCount = 10;
 
-struct TopicInfo {
-    int id = 0;              // 1..kOperationCount for arithmetic, 100 + index otherwise
-    Subject subject = Subject::Arithmetic;
-    const char* key = "";    // stable key, stored with every attempt
-    TextId title = T_Count;  // short label shown above the question
-    int minDifficulty = 1;   // lowest difficulty at which the topic is asked
-    double extraSeconds = 0.0; // added to the "fast" time limit
+// The seven operations. The ids are the ones earlier versions stored, so
+// history keeps reading. Ids 5, 7, 8, 9 and 10 were retired and are only ever
+// shown again in history.
+constexpr int kOpAddition = 1;
+constexpr int kOpSubtraction = 2;
+constexpr int kOpMultiplication = 3;
+constexpr int kOpDivision = 4;
+constexpr int kOpSquareRoot = 6;
+constexpr int kOpLogarithm = 11;
+constexpr int kOpRadix = 12;
+
+constexpr int kOperationCount = 7;
+constexpr int kMaxDifficulty = 10;
+constexpr int kMaxDigits = 6;
+constexpr int kMaxTerms = 6;
+constexpr int kMaxDomain = 5;
+
+struct OperationInfo {
+    int id = 0;
+    const char* key = "";
+    TextId title = T_Count;
+    int firstLevel = 1;        // the lowest level the operation is asked at
+    int xpBonus = 0;           // added to the experience of a right answer
+    double extraSeconds = 0.0; // added to the time a fast answer is allowed
 };
 
-const char* SubjectName(Subject subject);
-const char* SubjectKey(Subject subject);
-// Every subject can be chosen at any time, and mixed practice draws from all
-// of them from the first question on: levels never lock a subject or a level.
+// The operation at `index` (0..kOperationCount-1), in the order they are shown.
+const OperationInfo& OperationAt(int index);
+const OperationInfo* FindOperation(int id);
+bool IsOperation(int id);
+// 0..kOperationCount-1, or -1 for anything else.
+int OperationIndex(int id);
 
-// Picks the subject for one question of mixed practice. `mask` limits the
-// choice: bit i is subject i, 0 means every subject.
-Subject PickSubject(Subject subject, std::mt19937& random, int mask = 0);
-// The subject a mask stands for: the one it holds, or "mixed" for several.
-Subject SubjectOfMask(int mask);
-
-// Number of non-arithmetic topics.
-int TopicCount();
-const TopicInfo& Topic(int index);
-// The first `count` topics of a subject, in table order.
-int FirstTopicOf(Subject subject);
-int TopicsInSubject(Subject subject);
-// Lowest difficulty at which a subject has anything to ask.
-int LowestDifficulty(Subject subject);
-
-// Looks a topic up by id; returns null for an unknown one.
-const TopicInfo* FindTopic(int id);
+// The name and the key of any topic id: the seven operations, the retired
+// ones, and the topics of the subjects that were dropped.
 const char* TopicTitle(int id);
 const char* TopicKey(int id);
 Subject TopicSubject(int id);
+const char* SubjectName(Subject subject);
+const char* SubjectKey(Subject subject);
 
-// Picks the subject for one question of mixed practice.
-Subject PickSubject(Subject subject, std::mt19937& random);
+// One step of the ten-level course: how many digits the leading operand has,
+// how far the number field may reach, how often a carry or borrow is forced,
+// and how many operands a question has when nothing else is asked for.
+struct Course {
+    int digits = 1;
+    int domain = 1;
+    double carryBias = 0.0;
+    int terms = 2;
+};
 
-// Writes one question of `topic` (0 = any topic of the subject that fits the
-// difficulty) into `question`. `difficulty` is raised to the topic's minimum.
-void GenerateTopic(Subject subject, int topic, int difficulty, std::mt19937& random,
-    Question& question);
+const Course& CourseAt(int level);
+double CarryBias(int difficulty);
+// The level a question is really asked at: the level itself while every knob
+// follows the course, otherwise what the knobs add up to.
+int EffectiveDifficulty(int level, int digits, int terms, int domain);
+// The name of a number field layer, 1 to kMaxDomain.
+TextId DomainTitle(int layer);
+
+// One of the operations in `mask` (bit i is operation i, 0 means all seven).
+int PickOperation(int mask, std::mt19937& random);
+
+// Writes one question of `operationId`. `level` is the step of the course;
+// digits, terms and domain are the knobs, 0 leaving each to the course.
+// `mask` is what else is being practised: it decides whether a chain mixes
+// operations and whether its operands are wrapped in roots, logs or bases.
+void GenerateQuestion(int operationId, int mask, int level, int digits, int terms, int domain,
+    std::mt19937& random, Question& question);
+
+// The digits of `value` in `base`, without a leading zero: "1011", "13".
+std::string DigitsInBase(long long value, int base);
+// The value of digits written in `base`. False when the text is not such a
+// string of digits.
+bool ParseInBase(const char* text, int base, double& value);
 
 // Exposed for the tests: text helpers used to build prompts.
 std::string Superscript(int value);

@@ -43,7 +43,7 @@ bool HonorEarned(int index, const HonorProgress& progress) {
     case 7: return progress.todayAnswered >= 100;
     case 8: return progress.totalAnswered >= 1000;
     case 9: return progress.totalAnswered >= 10000;
-    case 10: return (progress.subjectsSeen & ((1 << (kSubjectCount + 1)) - 2)) == ((1 << (kSubjectCount + 1)) - 2);
+    case 10: return (progress.operationsSeen & ((1 << kOperationCount) - 1)) == ((1 << kOperationCount) - 1);
     case 11: return progress.nightAnswers >= 1;
     case 12: return progress.dawnAnswers >= 1;
     case 13: return progress.topLevelAnswers >= 10;

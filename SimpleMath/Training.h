@@ -11,103 +11,65 @@
 
 namespace smm {
 
-constexpr int kMaxDifficulty = 10;
-constexpr int kMaxDigits = 6;
-constexpr int kMaxTerms = 6;                   // most operands a chain can have
-constexpr int kOperationCount = 10;            // concrete operations, from Addition to Cube
-constexpr double kAnswerTolerance = 0.01;      // accepted error for answers that are not whole numbers
+constexpr double kAnswerTolerance = 0.005; // accepted error for an answer that is not a whole number
 
-enum class Operation {
-    Mixed = 0,
-    Addition = 1,
-    Subtraction = 2,
-    Multiplication = 3,
-    Division = 4,
-    Square = 5,
-    SquareRoot = 6,
-    Percentage = 7,
-    Sequence = 8, // several terms, for example 3 + 5 - 8 + 9
-    Circle = 9,   // circumference or area with pi
-    Cube = 10
-};
-
+// How a session was run. Only the last two are still used; the others stay
+// so that sessions from earlier versions keep their name in history.
 enum class TrainingMode {
     Practice = 0,
     Sprint = 1,
     Survival = 2,
     Adaptive = 3,
     Review = 4,
-    Continuous = 5,
-    Fixed = 6
+    Continuous = 5, // smart: the level follows what each operation is good at
+    Fixed = 6       // the level is the one that was set
 };
 
 struct TrainingSettings {
-    Subject subject = Subject::Mixed;
-    // The topics to ask. Empty means every topic the subject offers; one or
-    // more ids (1..kOperationCount for arithmetic, 100+ for subject topics)
-    // keep the questions to those topics. A chosen topic brings its subject
-    // with it, so several operations or several topics can be practised
-    // together while everything else stays as it was.
-    std::vector<int> topics;
-    // The subjects mixed practice draws from: bit i is subject i, 0 means
-    // every subject. One subject in the mask is that subject on its own.
-    int subjectMask = 0;
-    // How many operands a question has: 0 leaves it to the kind of question
-    // (two for the four rules, three to six for multi-step ones), 2..kMaxTerms
-    // asks for exactly that many wherever a chain makes sense.
+    // The operations to practise: bit i is operation i, 0 means all seven.
+    int operationMask = 0;
+    int difficulty = 1; // the level of the course when it is not smart
+    // The three knobs, 0 leaving each to the course: how many digits the
+    // leading operand has, how many operands a question has, and how far the
+    // number field may reach.
+    int digits = 0;
     int terms = 0;
-    TrainingMode mode = TrainingMode::Practice;
-    int difficulty = 1;
-    int digits = 0; // 0 follows the difficulty ladder
+    int domain = 0;
+    TrainingMode mode = TrainingMode::Continuous;
     int questionCount = 20;
     int sprintSeconds = 60;
 };
 
 struct Question {
-    Subject subject = Subject::Arithmetic;
-    int topic = 0;          // 1..9 arithmetic operations, 100+ subject topics
-    int left = 0;
-    int right = 0;
-    double answer = 0.0; // expected value
-    bool exact = true;   // the answer is a whole number and must be typed exactly
-    int difficulty = 1;
-    int digits = 0; // digit count of the leading operand
+    int topic = 0;        // an operation id; older rows keep retired ids
+    int difficulty = 1;   // the level the question is really asked at
+    int digits = 0;       // digits of the leading operand
+    int terms = 2;        // operands
+    int domain = 1;       // the highest number field layer that was drawn from
+    int answerBase = 0;   // 0 for decimal, otherwise the base the answer is typed in
+    double answer = 0.0;  // expected value, always in decimal
+    bool exact = true;    // the answer is a whole number and must be typed exactly
+    TextId note = T_Count; // what the question asks besides the expression
     int retryCount = 0;
-    Operation operation = Operation::Addition;
-    std::vector<int> terms; // Sequence: operands in order
-    std::string operators;  // Sequence: one symbol between terms ('+', '-', '*')
-    std::string prompt;     // subject topics: the whole expression, numbers and operators only
+    std::string prompt;   // the whole expression, numbers and operators only
 
     std::string Expression() const; // what is shown above the answer box
-    std::string AnswerText() const; // "12", "3.5", "1.4142"
+    std::string AnswerText() const; // "12", "3.5", "1.4142", "1011"
     std::string HintText() const;   // what the answer box is sized for: "12", "3.50"
-    const char* Title() const;      // "动能", "Kinetic energy"
+    const char* Title() const;      // "加法", "对数"
 };
 
-// Accepted error for an answer that is not a whole number: one hundredth, or
-// half of that for answers below one so that small values stay meaningful.
+// Accepted error for an answer that is not a whole number.
 double AnswerTolerance(double answer);
 // True when `given` counts as a correct answer for the question.
 bool Accepts(const Question& question, double given);
 // Seconds within which a first-try answer counts as fast, and as steady.
 double FastLimit(const Question& question);
 double SteadyLimit(const Question& question);
-
-class QuestionGenerator {
-public:
-    QuestionGenerator();
-    explicit QuestionGenerator(unsigned int seed);
-
-    // Arithmetic. digits = 0 picks the size from the difficulty ladder; terms
-    // is the number of operands (0 = whatever the kind of question uses).
-    Question Generate(Operation operation, int difficulty, int digits = 0, int terms = 0);
-    // One question of a subject; topic 0 lets the generator choose.
-    Question Generate(Subject subject, int topic, int difficulty, int digits = 0, int terms = 0);
-    std::mt19937& random() { return random_; }
-
-private:
-    std::mt19937 random_;
-};
+// The experience a right answer earns: 2 + 2 per level, plus what the
+// operation is worth, a bonus for a fast answer and one for a streak. A
+// retry earns half as much.
+int XpForAnswer(const Question& question, bool firstTry, bool fast, int streak);
 
 struct Attempt {
     Question question;
@@ -147,20 +109,18 @@ struct SessionSummary {
 class TrainingSession {
 public:
     void Start(const TrainingSettings& settings);
+    // The same questions every time, for the tests.
+    void Seed(unsigned int seed);
     AnswerResult SubmitAnswer(double answer, double elapsedSeconds);
     bool IsCorrect(double answer) const { return Accepts(currentQuestion_, answer); }
     void Advance();
-    // One topic of a subject; topic 0 means every topic the subject offers.
-    void SetSubject(Subject subject, int topic);
-    // Several topics at once; an empty list means every topic of the subject.
-    void SetTopics(Subject subject, std::vector<int> topics);
-    // Topics of the subject the pool holds; they make the pool that subject.
-    void SetTopics(std::vector<int> topics);
-    // The subjects to practise: bit i is subject i, 0 means all of them.
-    void SetSubjects(int mask);
-    // How many operands a question has; 0 leaves it to the kind of question.
+    // The operations to practise: bit i is operation i, 0 means all seven.
+    void SetOperationMask(int mask);
     void SetTerms(int terms);
-    void SetOperation(Operation operation);
+    void SetDomain(int domain);
+    void SetDigits(int digits);
+    void SetDifficulty(int difficulty);
+    void EnableAdaptive();
     // A new question in place of the current one, whatever state it is in.
     // Changing what is practised uses this: the question on screen would
     // never be asked again.
@@ -170,9 +130,6 @@ public:
     bool Skip();
     // Questions passed over in this session.
     int skipped() const { return skipped_; }
-    void SetDifficulty(int difficulty);
-    void SetDigits(int digits);
-    void EnableAdaptive();
     // Missed questions come back on their own: one that was wrong on the
     // first try waits in a short queue and is asked again a few questions
     // later. Nothing in the interface has to be pressed for it.
@@ -180,10 +137,11 @@ public:
     void OfferReplay(const Question& question);
     void SeedReplay(const std::vector<Question>& questions);
     bool IsReplay() const { return currentIsReplay_; }
-    // Per-subject skill, from 1 to kMaxDifficulty. Smart difficulty moves it
-    // after every answer and uses it for the next question of that subject.
-    void SetSkill(Subject subject, double skill);
-    double Skill(Subject subject) const;
+    // What each operation is good at, from its first level to kMaxDifficulty.
+    // Smart difficulty moves it after every answer and uses it for the next
+    // question of that operation.
+    void SetSkill(int operationId, double skill);
+    double Skill(int operationId) const;
     void Finish();
 
     bool active() const { return active_; }
@@ -192,7 +150,6 @@ public:
     int correct() const { return correct_; }
     int streak() const { return streak_; }
     int bestStreak() const { return bestStreak_; }
-    int lives() const { return lives_; }
     int xpEarned() const { return xpEarned_; }
     int xpDelta() const { return xpDelta_; }
     int retries() const { return retries_; }
@@ -206,16 +163,14 @@ private:
     void Reset(const TrainingSettings& settings);
     void GenerateNext();
 
-    QuestionGenerator generator_;
+    std::mt19937 random_{ std::random_device{}() };
     TrainingSettings settings_;
     Question currentQuestion_;
     std::vector<Attempt> attempts_;
-    std::array<double, kSubjectCount + 1> skill_{};
+    std::array<double, kOperationCount> skill_{};
     std::deque<Question> replay_;
     std::string previousPrompt_;
     int currentDifficulty_ = 1;
-    int ladderDifficulty_ = 1; // last difficulty chosen on the ladder
-    bool adaptiveBeforeDigits_ = false;
     bool replayEnabled_ = true;
     bool currentIsReplay_ = false;
     int sinceReplay_ = 100;
@@ -225,7 +180,6 @@ private:
     int skipped_ = 0;
     int streak_ = 0;
     int bestStreak_ = 0;
-    int lives_ = 3;
     int xpEarned_ = 0;
     int xpDelta_ = 0;
     bool active_ = false;
@@ -248,12 +202,6 @@ struct LevelInfo {
 int XpForLevel(int level);
 LevelInfo GetLevelInfo(int totalXp);
 
-// Difficulty is "size x carry density": each level has a default digit count
-// and a chance that every digit position forces a carry, borrow or large digit.
-int LadderDigits(int difficulty);
-double CarryBias(int difficulty);
-int MaxDigits(Operation operation);
-int DifficultyForDigits(int digits);
 // The step of the title ladder a level has reached.
 int TitleStep(int level);
 // The title of a level. The named titles come first; from level 1000 on the
@@ -265,9 +213,6 @@ int NextTitleLevel(int level);
 // ones, then one every hundred levels from 1000 on.
 int TitleCount();
 int TitleLevel(int index);
-const char* OperationName(Operation operation);
-const char* OperationSymbol(Operation operation);
-const char* OperationKey(Operation operation);
 const char* ModeName(TrainingMode mode);
 const char* ModeKey(TrainingMode mode);
 

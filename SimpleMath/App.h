@@ -166,7 +166,7 @@ private:
     void Fireworks(const ImVec2& center, unsigned int seed);
     // The small effect that follows a right answer: the kinds take turns, so
     // no two answers in a row look the same.
-    void AnswerEffect(int answered, unsigned int seed);
+    void AnswerEffect(int answered, unsigned int seed, int operationId = 0);
     // A hidden remark under the feedback line, at most one every few seconds.
     void ShowEgg(const std::string& text, const ImVec4& color);
     void RenderHeader(const Layout& layout);
@@ -193,7 +193,7 @@ private:
     HeroMetrics MeasureHero(const std::string& expression, const std::string& answer) const;
     std::string ContextLine(const Question& question) const;
     std::vector<std::string> BuildAdvice() const;
-    static std::string TopicLabel(Subject subject, int topic);
+    static std::string TopicLabel(int topic);
     static std::string FitText(ImFont* font, float size, const std::string& text, float maxWidth);
 
     void SubmitCurrentAnswer(bool autoJudged);
@@ -216,30 +216,27 @@ private:
     void CreateAccount(const std::string& name);
     void DeleteAccount(long long id);
     void ExportActiveAccount();
-    // What is practised: a set of topics from any subject. Nothing picked
-    // means everything. Any change brings a new question at once.
+    // What is practised: a set of the seven operations. Nothing picked means
+    // all of them. Any change brings a new question at once.
     void LoadPick();
     void SavePick();
-    void SetPick(std::vector<int> topics);
-    void TogglePick(int topic);
-    bool IsPicked(int topic) const;
-    int PickedInSubject(Subject subject) const;
-    // Every topic a subject offers, as ids.
-    static std::vector<int> TopicsOf(Subject subject);
+    void SetOperationMask(int mask);
+    void ToggleOperation(int operationId);
+    bool IsPicked(int operationId) const;
     // Honors: what the account has done that they look at, the ones it has
     // earned (bit i is honor i), and the one it wears in place of its title.
     void LoadHonors();
     void SaveHonors();
     // Counts what the answer just given adds. Returns the first honor it
     // earned, or -1.
-    int UpdateHonors(Subject subject, bool firstTry, double elapsed, int difficulty, bool eggPi, bool egg42,
+    int UpdateHonors(int operationId, bool firstTry, double elapsed, int difficulty, bool eggPi, bool egg42,
         bool eggPalindrome);
     std::string WornTitle() const;
     void SaveDifficulty();
     // A new question in place of the current one, without counting anything.
     void ApplyQuestionChange();
-    void SetOperation(Operation operation);
     void SetTerms(int terms, bool persist = true);
+    void SetDomain(int domain, bool persist = true);
     // `persist` is false while a slider is still being dragged.
     void SetDifficulty(int difficulty, bool persist = true);
     void SetDigits(int digits, bool persist = true);
@@ -277,9 +274,9 @@ private:
     bool replayEnabled_ = true;
     int accent_ = 0;
     int settingsTab_ = 0;
-    int statsSubject_ = 0;
-    // The training settings: which subject's topics are on show.
-    int browseSubject_ = 1;
+    // Which operation the speed table is narrowed to; 0 is all of them,
+    // kOperationCount + 1 the topics of earlier versions.
+    int statsOperation_ = 0;
 
     // Answer field. The question clock only runs while the practice page is
     // visible and the window has focus.
@@ -292,7 +289,7 @@ private:
     bool skipRequested_ = false;
     bool trainingPanel_ = false;
     double trainingOpenedAt_ = 0.0;
-    // Which slider is being dragged: 0 none, 1 difficulty, 2 digits, 3 terms.
+    // Which slider is being dragged: 0 none, 1 difficulty, 2 digits, 3 terms, 4 number field.
     int sliderMoved_ = 0;
     // The context line steps back while the level-up lines are squeezed
     // against it in a short window.
@@ -375,15 +372,13 @@ private:
     ImVec2 praiseAnchor_{0.0f, 0.0f};
     AnswerResult lastResult_;
 
-    int historySubject_ = 0;
-    int historyTopic_ = 0;
+    int historyOperation_ = 0;
     int historyResult_ = 0;
     int historyRange_ = 0;
     bool initialized_ = false;
 
     // Last rendered geometry, used by the UI tests.
-    ImVec2 cardSubjectCenter_[kSubjectCount + 1]{};
-    std::vector<std::pair<int, ImVec2>> cardTopicCenters_;
+    std::vector<std::pair<int, ImVec2>> cardOperationCenters_;
     ImVec2 cardAllCenter_{0.0f, 0.0f};
     ImVec2 honorCenter_[kHonorCount]{};
     ImVec2 heroCenter_{0.0f, 0.0f};
@@ -424,6 +419,7 @@ public:
     void TestCreateAccount(const std::string& name) { CreateAccount(name); }
     void TestDeleteAccount(const std::string& name);
     bool TestReplay() const { return session_.IsReplay(); }
+    void TestSetReplay(bool enabled) { SetReplay(enabled); }
     int TestPage() const { return static_cast<int>(page_); }
     void TestSetSettingsTab(int tab) { settingsTab_ = tab; }
     bool TestAutoJudge() const { return autoJudge_; }
@@ -467,52 +463,27 @@ public:
     bool TestBurstVisible() const { return burst_.Visible(now_); }
     float TestScale() const { return uiScale_; }
     // The training settings, the way the tests reach them.
-    void TestOpenCard(int subject) {
-        browseSubject_ = subject;
-        OpenTrainingPanel();
-    }
-    void TestSetSubject(Subject subject, int topic) {
-        if (subject == Subject::Mixed) {
-            SetPick({});
-        } else {
-            SetPick(topic > 0 ? std::vector<int>{ topic } : TopicsOf(subject));
-        }
-    }
-    // An empty list means every topic of the subject.
-    void TestSetTopics(Subject subject, std::vector<int> topics) {
-        SetPick(topics.empty() ? TopicsOf(subject) : std::move(topics));
-    }
-    // The old way of choosing: whole subjects, 0 for all of them.
-    void TestSetSubjects(int mask) {
-        std::vector<int> topics;
-        for (int index = 1; index <= kSubjectCount; ++index) {
-            if (mask & (1 << index)) {
-                const std::vector<int> all = TopicsOf(static_cast<Subject>(index));
-                topics.insert(topics.end(), all.begin(), all.end());
-            }
-        }
-        SetPick(std::move(topics));
-    }
-    // The subjects that have a topic picked; 0 means everything.
-    int TestSubjectMask() const {
-        if (configuration_.topics.empty()) return 0;
-        int mask = 0;
-        for (int id : configuration_.topics) mask |= 1 << static_cast<int>(TopicSubject(id));
-        return mask;
-    }
-    std::vector<int> TestTopics() const { return configuration_.topics; }
-    bool TestPicked(int topic) const { return IsPicked(topic); }
+    void TestOpenCard() { OpenTrainingPanel(); }
+    void TestSetOperationMask(int mask) { SetOperationMask(mask); }
+    int TestOperationMask() const { return configuration_.operationMask; }
+    bool TestPicked(int operationId) const { return IsPicked(operationId); }
     int TestHonorsEarned() const { return honorsEarned_; }
     int TestWorn() const { return worn_; }
     ImVec2 TestHonorCenter(int index) const { return honorCenter_[index]; }
     void TestSetTerms(int terms) { SetTerms(terms); }
     int TestTerms() const { return configuration_.terms; }
-    void TestSetOperation(Operation operation) { SetOperation(operation); }
+    void TestSetDomain(int domain) { SetDomain(domain); }
+    int TestDomain() const { return configuration_.domain; }
     void TestSetDigits(int digits) { SetDigits(digits); }
-    void TestSetDifficulty(int difficulty) { SetDifficulty(difficulty); }
-    Subject TestSubject() const { return configuration_.subject; }
     int TestDigits() const { return configuration_.digits; }
+    void TestSetDifficulty(int difficulty) { SetDifficulty(difficulty); }
+    int TestDifficulty() const { return configuration_.difficulty; }
     bool TestAdaptive() const { return configuration_.mode == TrainingMode::Continuous; }
+    double TestSkill(int operationId) const { return session_.Skill(operationId); }
+    void TestSetSkill(int operationId, double skill) {
+        session_.SetSkill(operationId, skill);
+        SaveSkills();
+    }
     void TestSkip() { SkipCurrentQuestion(); }
     int TestSkipped() const { return session_.skipped(); }
     void TestTrainingPanel(bool open) {
@@ -523,16 +494,22 @@ public:
         }
     }
     bool TestTrainingPanelOpen() const { return trainingPanel_; }
-    // The chips of the training settings: a subject to browse, its topics, and
-    // the one that takes the whole subject.
-    ImVec2 TestCardSubjectCenter(int subject) const { return cardSubjectCenter_[subject]; }
-    ImVec2 TestCardTopicCenter(int id) const {
-        for (const auto& entry : cardTopicCenters_) {
+    // The chips of the training settings: the seven operations, and the one
+    // that takes all of them.
+    ImVec2 TestCardOperationCenter(int id) const {
+        for (const auto& entry : cardOperationCenters_) {
             if (entry.first == id) return entry.second;
         }
         return ImVec2(0.0f, 0.0f);
     }
     ImVec2 TestCardAllCenter() const { return cardAllCenter_; }
+    void TestSetHistoryOperation(int filter) {
+        historyOperation_ = filter;
+        RefreshHistory();
+    }
+    int TestHistoryOperation() const { return historyOperation_; }
+    void TestSetStatsOperation(int filter) { statsOperation_ = filter; }
+    int TestStatsOperation() const { return statsOperation_; }
     ImVec2 TestTrainingCardMin() const { return trainingCardMin_; }
     ImVec2 TestTrainingCardMax() const { return trainingCardMax_; }
     void TestExportActive() { ExportActiveAccount(); }

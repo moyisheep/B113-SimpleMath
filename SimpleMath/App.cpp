@@ -51,9 +51,11 @@ int DigitCount(long long value) {
     return digits;
 }
 
-// Digits with at most one decimal point.
-bool ParseAnswer(const char* text, double& value) {
+// Digits with at most one decimal point, or digits in the base the answer
+// of a radix question is typed in.
+bool ParseAnswer(const char* text, int base, double& value) {
     if (text[0] == '\0') return false;
+    if (base != 0) return ParseInBase(text, base, value);
     char* end = nullptr;
     value = std::strtod(text, &end);
     return end != text && *end == '\0';
@@ -172,48 +174,13 @@ void WrappedText(const char* text, float rightX) {
     }
 }
 
-// Chains of terms are asked for by the number of terms, so multi-step sums
-// have no topic of their own to choose.
-bool SelectableOperation(int operation) {
-    return operation != static_cast<int>(Operation::Sequence);
-}
-
-// The topics chosen for a subject are remembered as a bit mask: bit i is the
-// i-th topic of the subject (for arithmetic, the i-th operation).
-std::vector<int> TopicsOfMask(Subject subject, int mask) {
-    std::vector<int> topics;
-    if (subject == Subject::Arithmetic) {
-        for (int operation = 1; operation <= kOperationCount; ++operation) {
-            if (SelectableOperation(operation) && (mask & (1 << (operation - 1)))) topics.push_back(operation);
-        }
-        return topics;
+// The operations chosen are remembered as a bit mask: bit i is operation i.
+std::vector<int> OperationsOfMask(int mask) {
+    std::vector<int> ids;
+    for (int index = 0; index < kOperationCount; ++index) {
+        if (mask & (1 << index)) ids.push_back(OperationAt(index).id);
     }
-    const int first = FirstTopicOf(subject);
-    for (int index = 0; first >= 0 && index < TopicsInSubject(subject); ++index) {
-        if (mask & (1 << index)) topics.push_back(Topic(first + index).id);
-    }
-    return topics;
-}
-
-int MaskOfTopics(Subject subject, const std::vector<int>& topics) {
-    int mask = 0;
-    if (subject == Subject::Arithmetic) {
-        for (int id : topics) {
-            if (id >= 1 && id <= kOperationCount && SelectableOperation(id)) mask |= 1 << (id - 1);
-        }
-        return mask;
-    }
-    const int first = FirstTopicOf(subject);
-    for (int id : topics) {
-        for (int index = 0; first >= 0 && index < TopicsInSubject(subject); ++index) {
-            if (Topic(first + index).id == id) mask |= 1 << index;
-        }
-    }
-    return mask;
-}
-
-std::string TopicSettingKey(Subject subject) {
-    return subject == Subject::Arithmetic ? "ops" : "topics." + std::to_string(static_cast<int>(subject));
+    return ids;
 }
 
 // Lower-case copy, for searching.
@@ -317,92 +284,29 @@ bool App::Initialize(SDL_Window* window, const std::string& databasePath, float 
     return true;
 }
 
-// What the account had chosen. The topics are kept one mask per subject, so
-// a pick can span subjects; an empty pick means everything is practised.
+// What the account had chosen: a mask of the seven operations, 0 meaning
+// all of them.
 void App::LoadPick() {
-    configuration_.topics.clear();
-    configuration_.subjectMask = 0;
-    configuration_.subject = Subject::Mixed;
-    const auto add = [this](const std::vector<int>& ids) {
-        configuration_.topics.insert(configuration_.topics.end(), ids.begin(), ids.end());
-    };
-    if (database_.GetProfileSetting("pick.v", -1) >= 0) {
-        for (int index = 1; index <= kSubjectCount; ++index) {
-            const Subject subject = static_cast<Subject>(index);
-            add(TopicsOfMask(subject, database_.GetProfileSetting("pick." + std::to_string(index), 0)));
-        }
+    configuration_.operationMask = 0;
+    const int stored = database_.GetProfileSetting("ops", -1);
+    if (stored >= 0) {
+        configuration_.operationMask = stored & ((1 << kOperationCount) - 1);
         return;
     }
-    // Earlier versions chose a pool of subjects and, for one subject on its
-    // own, the topics it had picked; the oldest chose one operation.
-    const bool hasPool = database_.GetProfileSetting("subjects", -1) >= 0;
-    const bool hasSubject = !hasPool && database_.GetProfileSetting("subject", -1) >= 0;
-    if (!hasPool && !hasSubject) {
-        const int operation = std::clamp(database_.GetProfileSetting("operation", 0), 0, kOperationCount);
-        if (operation >= 1) configuration_.topics = { operation };
-        return;
-    }
-    int mask = 0;
-    if (hasPool) {
-        mask = database_.GetProfileSetting("subjects", 0);
-    } else {
-        const int subject = std::clamp(database_.GetProfileSetting("subject", 0), 0, kSubjectCount);
-        mask = subject >= 1 ? 1 << subject : 0;
-    }
-    // A single topic, which versions before the pool kept next to the subject.
-    const int single = database_.GetProfileSetting("topic", 0);
-    const bool hasSingle = single >= 1 && single <= kOperationCount;
-    if (mask == 0) {
-        // Mixed practice next to an operation meant that operation on its own.
-        if (hasSubject && hasSingle) configuration_.topics = { single };
-        return;
-    }
-    for (int index = 1; index <= kSubjectCount; ++index) {
-        if ((mask & (1 << index)) == 0) continue;
-        const Subject subject = static_cast<Subject>(index);
-        const int stored = database_.GetProfileSetting(TopicSettingKey(subject), -1);
-        std::vector<int> ids = stored >= 0 ? TopicsOfMask(subject, stored) : std::vector<int>{};
-        const bool singleHere = (hasSingle || FindTopic(single) != nullptr) && TopicSubject(single) == subject;
-        if (stored < 0 && singleHere) ids = { single };
-        // No topic picked meant the whole subject.
-        add(ids.empty() ? TopicsOf(subject) : ids);
-    }
+    // Earlier versions chose arithmetic operations by id, 1 to 10. The five
+    // that are still asked keep their place; the rest drop out.
+    const int old = database_.GetProfileSetting("pick.1", 0);
+    configuration_.operationMask = (old & 0x0F) | ((old & 0x20) != 0 ? 0x10 : 0);
 }
 
 void App::SavePick() {
-    for (int index = 1; index <= kSubjectCount; ++index) {
-        const Subject subject = static_cast<Subject>(index);
-        database_.SetProfileSetting("pick." + std::to_string(index), MaskOfTopics(subject, configuration_.topics));
-    }
-    database_.SetProfileSetting("pick.v", 1);
+    database_.SetProfileSetting("ops", configuration_.operationMask);
 }
 
-std::vector<int> App::TopicsOf(Subject subject) {
-    if (subject == Subject::Arithmetic) {
-        std::vector<int> ids;
-        for (int operation = 1; operation <= kOperationCount; ++operation) {
-            if (SelectableOperation(operation)) ids.push_back(operation);
-        }
-        return ids;
-    }
-    std::vector<int> ids;
-    const int first = FirstTopicOf(subject);
-    for (int index = 0; first >= 0 && index < TopicsInSubject(subject); ++index) {
-        ids.push_back(Topic(first + index).id);
-    }
-    return ids;
-}
-
-bool App::IsPicked(int topic) const {
-    return Contains(configuration_.topics, topic);
-}
-
-int App::PickedInSubject(Subject subject) const {
-    int count = 0;
-    for (int id : configuration_.topics) {
-        if (TopicSubject(id) == subject) ++count;
-    }
-    return count;
+bool App::IsPicked(int operationId) const {
+    const int index = OperationIndex(operationId);
+    return index >= 0 && configuration_.operationMask != 0
+        && (configuration_.operationMask & (1 << index)) != 0;
 }
 
 // What the account has done that the honors look at. The record already in
@@ -416,7 +320,8 @@ void App::LoadHonors() {
     honors_.todayAnswered = statistics_.todayAnswered;
     honors_.dayStreak = statistics_.longestStreak;
     for (const TopicStat& topic : statistics_.topics) {
-        honors_.subjectsSeen |= 1 << static_cast<int>(topic.subject);
+        const int index = OperationIndex(topic.topic);
+        if (index >= 0) honors_.operationsSeen |= 1 << index;
     }
     const int stored = database_.GetProfileSetting("honors.earned", -1);
     if (stored >= 0) {
@@ -456,7 +361,7 @@ void App::SaveHonors() {
 
 // Counts what the answer just given adds. Returns the first honor it earned,
 // or -1.
-int App::UpdateHonors(Subject subject, bool firstTry, double elapsed, int difficulty, bool eggPi, bool egg42,
+int App::UpdateHonors(int operationId, bool firstTry, double elapsed, int difficulty, bool eggPi, bool egg42,
     bool eggPalindrome) {
     if (firstTry && difficulty >= 3 && elapsed < 1.2) ++honors_.fastAnswers;
     if (!firstTry) ++honors_.comebacks;
@@ -477,7 +382,8 @@ int App::UpdateHonors(Subject subject, bool firstTry, double elapsed, int diffic
     } else if (hour < 7) {
         ++honors_.dawnAnswers;
     }
-    honors_.subjectsSeen |= 1 << static_cast<int>(subject);
+    const int seen = OperationIndex(operationId);
+    if (seen >= 0) honors_.operationsSeen |= 1 << seen;
     honors_.bestStreak = std::max(profile_.bestStreak, session_.streak());
     ++lifetimeAnswered_;
     honors_.totalAnswered = lifetimeAnswered_;
@@ -507,6 +413,8 @@ std::string App::WornTitle() const {
 void App::SaveDifficulty() {
     database_.SetProfileSetting("difficulty", configuration_.difficulty);
     database_.SetProfileSetting("digits", configuration_.digits);
+    database_.SetProfileSetting("terms", configuration_.terms);
+    database_.SetProfileSetting("domain", configuration_.domain);
     database_.SetProfileSetting("adaptive", configuration_.mode == TrainingMode::Continuous ? 1 : 0);
 }
 
@@ -519,10 +427,11 @@ bool App::LoadAccount() {
     todayBase_ = statistics_.todayAnswered;
     configuration_.mode = database_.GetProfileSetting("adaptive", 1) == 0
         ? TrainingMode::Fixed : TrainingMode::Continuous;
-    // Which topics to practise; nothing picked means everything.
+    // Which operations to practise; nothing picked means all of them.
     LoadPick();
     LoadHonors();
     configuration_.terms = std::clamp(database_.GetProfileSetting("terms", 0), 0, kMaxTerms);
+    configuration_.domain = std::clamp(database_.GetProfileSetting("domain", 0), 0, kMaxDomain);
     configuration_.difficulty = std::clamp(database_.GetProfileSetting("difficulty", 1), 1, kMaxDifficulty);
     configuration_.digits = std::clamp(database_.GetProfileSetting("digits", 0), 0, kMaxDigits);
     autoJudge_ = database_.GetProfileSetting("auto_judge", 1) != 0;
@@ -539,10 +448,11 @@ bool App::LoadAccount() {
     newAccountMessage_.clear();
 
     session_.Start(configuration_);
-    // What the player is good at in each subject is remembered between runs.
-    for (int index = 1; index <= kSubjectCount; ++index) {
-        const int stored = database_.GetProfileSetting("skill." + std::to_string(index), -1);
-        if (stored >= 0) session_.SetSkill(static_cast<Subject>(index), stored / 100.0);
+    // What the player is good at in each operation is remembered between runs.
+    for (int index = 0; index < kOperationCount; ++index) {
+        const int id = OperationAt(index).id;
+        const int stored = database_.GetProfileSetting("skill.op." + std::to_string(id), -1);
+        if (stored >= 0) session_.SetSkill(id, stored / 100.0);
     }
     // Questions missed last time come back quietly, a few questions apart.
     replayEnabled_ = database_.GetProfileSetting("replay", 1) != 0;
@@ -744,8 +654,14 @@ int App::FilterInput(ImGuiInputTextCallbackData* data) {
     if (character >= 0xFF10 && character <= 0xFF19) {
         character = static_cast<ImWchar>('0' + (character - 0xFF10));
     }
-    if (character == '.') {
-        if (std::strchr(answerBuffer_, '.') != nullptr) return 1; // one decimal point at most
+    if (character == '-' || character == 0x2212) {
+        // A minus sign can only open an answer.
+        if (answerBuffer_[0] != '\0') return 1;
+        character = '-';
+    } else if (character == '.') {
+        // Digits in another base have no decimal point, and there is one at most.
+        if (session_.currentQuestion().answerBase != 0) return 1;
+        if (std::strchr(answerBuffer_, '.') != nullptr) return 1;
     } else if (character < '0' || character > '9') {
         return 1;
     }
@@ -902,15 +818,15 @@ void App::Fireworks(const ImVec2& center, unsigned int seed) {
     }
 }
 
-// The small effect that follows a right answer. Six kinds take turns, so no
-// two answers in a row look the same, and every sixth one rests.
-void App::AnswerEffect(int answered, unsigned int seed) {
+// The small effect that follows a right answer. Seven kinds take turns, so no
+// two answers in a row look the same, and every seventh one rests.
+void App::AnswerEffect(int answered, unsigned int seed, int operationId) {
     const float s = uiScale_;
     const ImVec2 bottom((slotMin_.x + slotMax_.x) * 0.5f, slotMax_.y);
     const ImVec2 center((slotMin_.x + slotMax_.x) * 0.5f, (slotMin_.y + slotMax_.y) * 0.5f);
     const float halfHeight = (slotMax_.y - slotMin_.y) * 0.5f;
     sparks_.Clear();
-    switch (answered % 6) {
+    switch (answered % 7) {
     case 0: // dots drifting up from under the box
         Throw(sparks_, bottom, 9, -1.5708f, 2.2f, 90.0f * s, 230.0f * s, 0.9f, seed, FxShape::Dot, -90.0f, 0.0f);
         break;
@@ -931,8 +847,20 @@ void App::AnswerEffect(int answered, unsigned int seed) {
         Throw(sparks_, ImVec2(slotMax_.x, slotMax_.y), 4, -1.24f, 0.9f, 80.0f * s, 200.0f * s, 0.9f, seed + 7u,
             FxShape::Plus, -110.0f, 0.0f);
         break;
-    default: // a rest
+    case 5: // a rest
         break;
+    default: {
+        // The confetti of the operation that was just answered: pluses for a
+        // sum, dashes for a difference, stars for a product, dots for a
+        // quotient, ribbons for the three that are not the four rules.
+        FxShape shape = FxShape::Ribbon;
+        if (operationId == smm::kOpAddition) shape = FxShape::Plus;
+        else if (operationId == smm::kOpSubtraction) shape = FxShape::Stick;
+        else if (operationId == smm::kOpMultiplication) shape = FxShape::Star;
+        else if (operationId == smm::kOpDivision) shape = FxShape::Dot;
+        Throw(sparks_, bottom, 8, -1.5708f, 1.8f, 110.0f * s, 250.0f * s, 0.9f, seed, shape, -110.0f, 0.0f);
+        break;
+    }
     }
 }
 
@@ -1423,7 +1351,6 @@ void App::CloseTrainingPanel() {
     if (sliderMoved_ != 0) {
         // The card went away while a slider was held: store what it was set to.
         SaveDifficulty();
-        if (sliderMoved_ == 3) database_.SetProfileSetting("terms", configuration_.terms);
         sliderMoved_ = 0;
     }
     trainingPanel_ = false;
@@ -1432,20 +1359,19 @@ void App::CloseTrainingPanel() {
 // What the pick says in a few words: everything, a few names, or a count.
 std::string App::PickSummary(float maxWidth) const {
     char text[200];
-    if (configuration_.topics.empty()) {
-        std::snprintf(text, sizeof(text), Text(T_PickAll), kOperationCount - 1 + TopicCount());
+    const std::vector<int> ids = OperationsOfMask(configuration_.operationMask);
+    if (ids.empty()) {
+        std::snprintf(text, sizeof(text), Text(T_PickAll), kOperationCount);
         return text;
     }
-    if (configuration_.topics.size() > 3) {
-        std::snprintf(text, sizeof(text), Text(T_PickCount), static_cast<int>(configuration_.topics.size()));
+    if (ids.size() > 3) {
+        std::snprintf(text, sizeof(text), Text(T_PickCount), static_cast<int>(ids.size()));
         return text;
     }
     std::string names;
-    for (std::size_t index = 0; index < configuration_.topics.size(); ++index) {
+    for (std::size_t index = 0; index < ids.size(); ++index) {
         if (index > 0) names += Text(T_ListSeparator);
-        const int id = configuration_.topics[index];
-        names += TopicSubject(id) == Subject::Arithmetic
-            ? OperationName(static_cast<Operation>(id)) : TopicTitle(id);
+        names += TopicTitle(ids[index]);
     }
     return FitText(fonts_.body, fonts_.body->FontSize, names, maxWidth);
 }
@@ -1472,7 +1398,9 @@ void App::RenderTrainingPanel() {
     const float chipHeight = 32.0f * s;
     const float gap = 8.0f * s;
     const float labelColumn = 14.0f * s + std::max({ TextWidth(fonts_.body, bodySize, Text(T_Level)),
-        TextWidth(fonts_.body, bodySize, Text(T_Digits)), TextWidth(fonts_.body, bodySize, Text(T_Terms)) });
+        TextWidth(fonts_.body, bodySize, Text(T_Digits)), TextWidth(fonts_.body, bodySize, Text(T_Terms)),
+        TextWidth(fonts_.body, bodySize, Text(T_Domain)),
+        TextWidth(fonts_.body, bodySize, Text(T_TrainingLibrary)) });
 
     // The vertical rhythm. A short window gets a tighter one, measured in a
     // second pass, so that the whole card still fits instead of being cut off.
@@ -1505,10 +1433,8 @@ void App::RenderTrainingPanel() {
     // What was let go is stored, and the question on screen is replaced.
     const auto settle = [&]() {
         if (sliderMoved_ == 0) return;
-        const int moved = sliderMoved_;
         sliderMoved_ = 0;
         SaveDifficulty();
-        if (moved == 3) database_.SetProfileSetting("terms", configuration_.terms);
         ApplyQuestionChange();
     };
 
@@ -1518,7 +1444,7 @@ void App::RenderTrainingPanel() {
         const ImVec2 boxMax = ImGui::GetItemRectMax();
         return ImVec2((boxMin.x + boxMax.x) * 0.5f, (boxMin.y + boxMax.y) * 0.5f);
     };
-    cardTopicCenters_.clear();
+    cardOperationCenters_.clear();
     // Lays the card out and draws it, or only measures it when `measure` is
     // set. Returns the height of the content.
     const auto content = [&](bool measure) {
@@ -1571,21 +1497,21 @@ void App::RenderTrainingPanel() {
         };
         const auto end = [&]() { y = flow.Bottom() + groupGap; };
 
-        // What is practised. One subject is shown at a time; its topics are
-        // picked with a tap, and nothing picked means everything.
+        // What is practised: the seven operations, each chip showing how far
+        // that operation has come. Nothing picked means all of them.
         {
-            // The pick in a few words, and the way back to everything.
             const float height = 30.0f * s;
-            const bool everything = configuration_.topics.empty();
+            const bool everything = configuration_.operationMask == 0;
             const float resetWidth = TextWidth(fonts_.body, bodySize, Text(T_ResetPick)) + 24.0f * s;
             place(labelColumn, y + (height - lineHeight) * 0.5f);
             if (!measure) {
-                const std::string summary = PickSummary(inner - labelColumn - (everything ? 0.0f : resetWidth) - 14.0f * s);
+                const std::string summary = PickSummary(
+                    inner - labelColumn - (everything ? 0.0f : resetWidth) - 14.0f * s);
                 ImGui::TextUnformatted(summary.c_str());
                 if (!everything) {
                     ImGui::SetCursorPos(ImVec2(padX + inner - resetWidth, y));
                     if (TextButton("reset", Text(T_ResetPick), ImVec2(resetWidth, height), palette_.accent)) {
-                        SetPick({});
+                        SetOperationMask(0);
                     }
                 }
             }
@@ -1593,46 +1519,25 @@ void App::RenderTrainingPanel() {
             if (!measure) ImGui::TextDisabled("%s", Text(T_TrainingLibrary));
             y += height + groupGap;
         }
-        // The subjects are tabs: they show a subject, they do not pick it.
-        begin(Text(T_Subject));
-        for (int index = 1; index <= kSubjectCount; ++index) {
-            if (flow.Chip("subject", SubjectName(static_cast<Subject>(index)), browseSubject_ == index)) {
-                browseSubject_ = index;
-            }
-            if (!measure) cardSubjectCenter_[index] = itemCenter();
+        begin(Text(T_Operations));
+        if (flow.Chip("all", Text(T_AllOperations), configuration_.operationMask == 0)) {
+            SetOperationMask(0);
         }
-        end();
-        // The topics of that subject. "All" takes the whole subject in or out.
-        begin(Text(T_Topic));
-        {
-            const Subject subject = static_cast<Subject>(browseSubject_);
-            const std::vector<int> ids = TopicsOf(subject);
-            int picked = 0;
-            for (int id : ids) {
-                if (IsPicked(id)) ++picked;
-            }
-            const bool whole = picked == static_cast<int>(ids.size());
-            if (flow.Chip("topic", Text(T_AllTopics), whole)) {
-                std::vector<int> next = configuration_.topics;
-                if (whole) {
-                    next.erase(std::remove_if(next.begin(), next.end(), [&](int id) { return TopicSubject(id) == subject; }), next.end());
-                } else {
-                    next.insert(next.end(), ids.begin(), ids.end());
-                }
-                SetPick(std::move(next));
-            }
-            if (!measure) cardAllCenter_ = itemCenter();
-            for (int id : ids) {
-                const char* name = subject == Subject::Arithmetic ? OperationName(static_cast<Operation>(id)) : TopicTitle(id);
-                if (flow.Chip("topic", name, IsPicked(id))) TogglePick(id);
-                if (!measure) cardTopicCenters_.emplace_back(id, itemCenter());
-            }
+        if (!measure) cardAllCenter_ = itemCenter();
+        for (int index = 0; index < kOperationCount; ++index) {
+            const int id = OperationAt(index).id;
+            char label[96];
+            std::snprintf(label, sizeof(label), Text(T_OperationChip), TopicTitle(id), session_.Skill(id));
+            if (flow.Chip("op", label, IsPicked(id))) ToggleOperation(id);
+            if (!measure) cardOperationCenters_.emplace_back(id, itemCenter());
         }
         end();
 
-        // A label, a switch between "smart" and a fixed value, a thin track
-        // with a round knob, and the value at its end. The question follows
-        // when the knob is let go, not while it is dragged.
+        // A label, a switch between "auto" and a fixed value, a thin track
+        // with a round knob, and the value at its end. While the switch is
+        // on, the knob follows the course and is drawn quietly; dragging it
+        // takes over. The question follows when the knob is let go, not
+        // while it is dragged.
         const auto sliderRow = [&](const char* label, const char* id, const char* switchLabel, bool switchOn,
             int value, int low, int high) {
             SliderRow row;
@@ -1663,28 +1568,36 @@ void App::RenderTrainingPanel() {
                 const float knob = from + (to - from) * (high > low
                     ? static_cast<float>(row.value - low) / static_cast<float>(high - low) : 0.0f);
                 ImDrawList* track = ImGui::GetWindowDrawList();
+                const ImVec4 fill = switchOn ? palette_.faint : palette_.accent;
                 track->AddRectFilled(ImVec2(boxMin.x, trackY - s), ImVec2(boxMin.x + sliderWidth, trackY + s),
                     Rgba(palette_.hairline), s);
-                track->AddRectFilled(ImVec2(boxMin.x, trackY - s), ImVec2(knob, trackY + s),
-                    Rgba(palette_.accent), s);
+                track->AddRectFilled(ImVec2(boxMin.x, trackY - s), ImVec2(knob, trackY + s), Rgba(fill), s);
                 const float knobRadius = radius + (held ? 1.5f * s : 0.0f);
                 track->AddCircleFilled(ImVec2(knob, trackY), knobRadius,
                     Rgba(held ? palette_.accent : palette_.surface));
-                track->AddCircle(ImVec2(knob, trackY), knobRadius, Rgba(palette_.accent), 0, 2.0f * s);
+                track->AddCircle(ImVec2(knob, trackY), knobRadius, Rgba(fill), 0, 2.0f * s);
                 row.released = ImGui::IsItemDeactivated();
                 char number[16];
                 std::snprintf(number, sizeof(number), "%d", row.value);
                 const float numberWidth = TextWidth(ImGui::GetFont(), ImGui::GetFontSize(), number);
                 place(inner - numberWidth, y + (rowHeight - lineHeight) * 0.5f);
-                ImGui::TextUnformatted(number);
+                if (switchOn) {
+                    ImGui::TextDisabled("%s", number);
+                } else {
+                    ImGui::TextUnformatted(number);
+                }
             }
             y += rowHeight + rowGap;
             return row;
         };
 
+        // What the question on screen was drawn at is what an automatic knob
+        // shows.
+        const Question& current = session_.currentQuestion();
         const bool adaptive = configuration_.mode == TrainingMode::Continuous;
         const SliderRow level = sliderRow(Text(T_Level), "smart", Text(T_Smart), adaptive,
-            adaptive ? session_.currentQuestion().difficulty : configuration_.difficulty, 1, kMaxDifficulty);
+            adaptive ? static_cast<int>(std::lround(session_.Skill(current.topic))) : configuration_.difficulty,
+            1, kMaxDifficulty);
         if (level.switchClicked) {
             SetAdaptive(true);
             ApplyQuestionChange();
@@ -1694,30 +1607,36 @@ void App::RenderTrainingPanel() {
         }
         if (level.released) settle();
 
-        // Digits and chains belong to arithmetic: they are only shown while
-        // that is the subject on show, and keep their value otherwise.
-        if (browseSubject_ == static_cast<int>(Subject::Arithmetic)) {
-            const SliderRow digits = sliderRow(Text(T_Digits), "auto", Text(T_Auto), configuration_.digits == 0,
-                configuration_.digits, 0, kMaxDigits);
-            if (digits.switchClicked) {
-                SetDigits(0);
-                ApplyQuestionChange();
-            } else if (digits.moved) {
-                SetDigits(digits.value, false);
-                sliderMoved_ = 2;
-            }
-            if (digits.released) settle();
-
-            const SliderRow terms = sliderRow(Text(T_Terms), "terms", Text(T_Auto), configuration_.terms == 0,
-                configuration_.terms, 0, kMaxTerms);
-            if (terms.switchClicked) {
-                SetTerms(0);
-            } else if (terms.moved) {
-                SetTerms(terms.value, false);
-                sliderMoved_ = 3;
-            }
-            if (terms.released) settle();
+        const SliderRow digits = sliderRow(Text(T_Digits), "auto", Text(T_Auto), configuration_.digits == 0,
+            configuration_.digits == 0 ? std::max(1, current.digits) : configuration_.digits, 1, kMaxDigits);
+        if (digits.switchClicked) {
+            SetDigits(0);
+            ApplyQuestionChange();
+        } else if (digits.moved) {
+            SetDigits(digits.value, false);
+            sliderMoved_ = 2;
         }
+        if (digits.released) settle();
+
+        const SliderRow terms = sliderRow(Text(T_Terms), "terms", Text(T_Auto), configuration_.terms == 0,
+            configuration_.terms == 0 ? std::max(2, current.terms) : configuration_.terms, 2, kMaxTerms);
+        if (terms.switchClicked) {
+            SetTerms(0);
+        } else if (terms.moved) {
+            SetTerms(terms.value, false);
+            sliderMoved_ = 3;
+        }
+        if (terms.released) settle();
+
+        const SliderRow domain = sliderRow(Text(T_Domain), "domain", Text(T_Auto), configuration_.domain == 0,
+            configuration_.domain == 0 ? std::max(1, current.domain) : configuration_.domain, 1, kMaxDomain);
+        if (domain.switchClicked) {
+            SetDomain(0);
+        } else if (domain.moved) {
+            SetDomain(domain.value, false);
+            sliderMoved_ = 4;
+        }
+        if (domain.released) settle();
         rule(y + sectionGap * 0.5f);
         y += sectionGap;
 
@@ -2143,7 +2062,7 @@ void App::RenderPractice(const Layout& layout) {
         focusAnswer_ = false;
     }
     ImGui::InputText("##answer", answerBuffer_, sizeof(answerBuffer_),
-        ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_CallbackCharFilter
+        ImGuiInputTextFlags_CallbackCharFilter
             | ImGuiInputTextFlags_NoHorizontalScroll, InputCallback, this);
     answerId_ = ImGui::GetItemID();
     const bool active = ImGui::IsItemActive();
@@ -2316,7 +2235,7 @@ void App::RenderPractice(const Layout& layout) {
             if (enterPressed && std::string(answerBuffer_) != wrongSnapshot_) SubmitCurrentAnswer(false);
         } else {
             double value = 0.0;
-            if (ParseAnswer(answerBuffer_, value)) {
+            if (ParseAnswer(answerBuffer_, question.answerBase, value)) {
                 if (autoJudge_ && session_.IsCorrect(value)) {
                     SubmitCurrentAnswer(true);
                 } else if (enterPressed) {
@@ -2338,25 +2257,31 @@ void App::RenderPractice(const Layout& layout) {
     ImGui::Dummy(ImVec2(layout.width, 1.0f));
 }
 
-// The small line above the question: subject, topic and difficulty.
+// The small line above the question: the operation, what it asks, and the
+// level, size, length and number field it was drawn at.
 std::string App::ContextLine(const Question& question) const {
-    std::string text;
-    if (question.subject == Subject::Arithmetic) {
-        text += OperationName(question.operation);
-    } else {
-        text += SubjectName(question.subject);
+    std::string text = TopicTitle(question.topic);
+    if (question.note != T_Count) {
         text += " ";
         text += Text(T_Dot);
         text += " ";
-        text += TopicTitle(question.topic);
+        text += Text(question.note);
     }
-    char tail[64];
-    if (question.subject == Subject::Arithmetic && configuration_.digits > 0) {
-        std::snprintf(tail, sizeof(tail), Text(T_ContextDigits), question.digits);
-    } else {
-        std::snprintf(tail, sizeof(tail), Text(T_ContextDifficulty), question.difficulty);
-    }
+    char tail[96];
+    std::snprintf(tail, sizeof(tail), Text(T_ContextDifficulty), question.difficulty);
     text += tail;
+    if (question.digits > 0) {
+        std::snprintf(tail, sizeof(tail), Text(T_ContextDigits), question.digits);
+        text += tail;
+    }
+    if (question.terms > 0) {
+        std::snprintf(tail, sizeof(tail), Text(T_ContextTerms), question.terms);
+        text += tail;
+    }
+    if (question.domain > 0) {
+        std::snprintf(tail, sizeof(tail), Text(T_ContextDomain), Text(DomainTitle(question.domain)));
+        text += tail;
+    }
     return text;
 }
 
@@ -2422,8 +2347,15 @@ void App::ClearAnswer() {
 }
 
 bool App::FullLengthReached(const Question& question, const char* text, double value) const {
+    if (question.answerBase != 0) {
+        // The answer is a string of digits in another base: nothing shorter can be right.
+        return std::strlen(text) >= question.AnswerText().size();
+    }
     if (question.exact) {
-        return std::strlen(text) >= static_cast<std::size_t>(DigitCount(std::llround(question.answer)));
+        // A negative answer needs one key more: the sign.
+        const long long whole = std::llround(question.answer);
+        return std::strlen(text)
+            >= static_cast<std::size_t>(DigitCount(std::llabs(whole))) + (whole < 0 ? 1 : 0);
     }
     const char* point = std::strchr(text, '.');
     if (point == nullptr) return false;
@@ -2436,7 +2368,7 @@ bool App::FullLengthReached(const Question& question, const char* text, double v
 void App::SubmitCurrentAnswer(bool autoJudged) {
     const Question& question = session_.currentQuestion();
     double given = 0.0;
-    if (!ParseAnswer(answerBuffer_, given)) return;
+    if (!ParseAnswer(answerBuffer_, question.answerBase, given)) return;
     const double elapsed = questionElapsed_;
     const int levelBefore = GetLevelInfo(profile_.totalXp).level;
     const int difficultyBefore = question.difficulty;
@@ -2486,7 +2418,8 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
         ClearAnswer();
         // A small effect around the answer box; a retry earns none.
         if (attempt.firstTry) {
-            AnswerEffect(session_.answered(), static_cast<unsigned int>(session_.answered()) * 2654435761u);
+            AnswerEffect(session_.answered(), static_cast<unsigned int>(session_.answered()) * 2654435761u,
+                question.topic);
         }
 
         char number[32];
@@ -2626,7 +2559,7 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
                 }
             }
         }
-        const int honor = UpdateHonors(question.subject, attempt.firstTry, elapsed, difficultyBefore,
+        const int honor = UpdateHonors(question.topic, attempt.firstTry, elapsed, difficultyBefore,
             isPi, is42, isPalindrome);
 
         if (levelAfter > levelBefore) {
@@ -2843,32 +2776,19 @@ void App::Navigate(Page page) {
 
 // What is practised. The question on the practice page is replaced at once,
 // so a change is seen without answering a question that is no longer wanted.
-void App::SetPick(std::vector<int> topics) {
-    configuration_.topics = std::move(topics);
-    // Ids rise with their subject, so the pick reads in the order of the
-    // library, and a topic can only be in it once.
-    std::sort(configuration_.topics.begin(), configuration_.topics.end());
-    configuration_.topics.erase(std::unique(configuration_.topics.begin(), configuration_.topics.end()),
-        configuration_.topics.end());
-    // Every topic of every subject is the same as "everything".
-    int total = kOperationCount - 1;
-    for (int index = 1; index <= kSubjectCount; ++index) {
-        total += TopicsInSubject(static_cast<Subject>(index));
-    }
-    if (static_cast<int>(configuration_.topics.size()) >= total) configuration_.topics.clear();
+void App::SetOperationMask(int mask) {
+    mask &= (1 << kOperationCount) - 1;
+    // Every operation picked is the same as "everything".
+    if (mask == (1 << kOperationCount) - 1) mask = 0;
+    configuration_.operationMask = mask;
     SavePick();
     ApplyQuestionChange();
 }
 
-void App::TogglePick(int topic) {
-    std::vector<int> topics = configuration_.topics;
-    const auto found = std::find(topics.begin(), topics.end(), topic);
-    if (found != topics.end()) {
-        topics.erase(found);
-    } else {
-        topics.push_back(topic);
-    }
-    SetPick(std::move(topics));
+void App::ToggleOperation(int operationId) {
+    const int index = OperationIndex(operationId);
+    if (index < 0) return;
+    SetOperationMask(configuration_.operationMask ^ (1 << index));
 }
 
 void App::SetTerms(int terms, bool persist) {
@@ -2877,7 +2797,18 @@ void App::SetTerms(int terms, bool persist) {
     configuration_.terms = terms;
     session_.SetTerms(terms);
     if (persist) {
-        database_.SetProfileSetting("terms", terms);
+        SaveDifficulty();
+        ApplyQuestionChange();
+    }
+}
+
+void App::SetDomain(int domain, bool persist) {
+    domain = std::clamp(domain, 0, kMaxDomain);
+    if (persist && domain == configuration_.domain) return;
+    configuration_.domain = domain;
+    session_.SetDomain(domain);
+    if (persist) {
+        SaveDifficulty();
         ApplyQuestionChange();
     }
 }
@@ -2885,10 +2816,7 @@ void App::SetTerms(int terms, bool persist) {
 // A new question in place of the one on screen, without counting anything:
 // what is practised has changed, and the old question would never be asked.
 void App::ApplyQuestionChange() {
-    // A pick may span subjects: the session draws from it as it is, and from
-    // every subject when it is empty.
-    session_.SetSubjects(0);
-    session_.SetTopics(configuration_.topics);
+    session_.SetOperationMask(configuration_.operationMask);
     session_.Replace();
     questionElapsed_ = 0.0;
     questionShownAt_ = now_;
@@ -2899,16 +2827,11 @@ void App::ApplyQuestionChange() {
     focusAnswer_ = true;
 }
 
-void App::SetOperation(Operation operation) {
-    SetPick(operation == Operation::Mixed
-        ? TopicsOf(Subject::Arithmetic) : std::vector<int>{ static_cast<int>(operation) });
-}
-
 void App::SaveSkills() {
-    for (int index = 1; index <= kSubjectCount; ++index) {
-        const auto subject = static_cast<Subject>(index);
-        database_.SetProfileSetting("skill." + std::to_string(index),
-            static_cast<int>(std::lround(session_.Skill(subject) * 100.0)));
+    for (int index = 0; index < kOperationCount; ++index) {
+        const int id = OperationAt(index).id;
+        database_.SetProfileSetting("skill.op." + std::to_string(id),
+            static_cast<int>(std::lround(session_.Skill(id) * 100.0)));
     }
 }
 
@@ -2922,7 +2845,6 @@ void App::SetReplay(bool enabled) {
 // it is stored, and the question follows, when the slider is let go.
 void App::SetDifficulty(int difficulty, bool persist) {
     configuration_.difficulty = std::clamp(difficulty, 1, kMaxDifficulty);
-    configuration_.digits = 0;
     configuration_.mode = TrainingMode::Fixed;
     session_.SetDifficulty(configuration_.difficulty);
     if (persist) SaveDifficulty();
@@ -2930,16 +2852,13 @@ void App::SetDifficulty(int difficulty, bool persist) {
 
 void App::SetDigits(int digits, bool persist) {
     configuration_.digits = std::clamp(digits, 0, kMaxDigits);
-    if (configuration_.digits > 0) configuration_.mode = TrainingMode::Fixed;
     session_.SetDigits(configuration_.digits);
-    configuration_.difficulty = session_.settings().difficulty;
     if (persist) SaveDifficulty();
 }
 
 void App::SetAdaptive(bool enabled) {
     configuration_.mode = enabled ? TrainingMode::Continuous : TrainingMode::Fixed;
     if (enabled) {
-        configuration_.digits = 0;
         session_.EnableAdaptive();
     } else {
         session_.SetDifficulty(configuration_.difficulty);
@@ -3025,12 +2944,10 @@ void App::RenderToast(const Layout& layout) {
     DrawText(draw, fonts_.name, size, ImVec2(x + 18.0f * s, y + 9.0f * s), Rgba(palette_.onAccent), toast_.c_str());
 }
 
-// "动能", "加法", or "物理 · 动能" for a topic of another subject.
-std::string App::TopicLabel(Subject subject, int topic) {
-    if (subject == Subject::Arithmetic || topic < 100) {
-        return OperationName(static_cast<Operation>(topic));
-    }
-    return std::string(SubjectName(subject)) + " " + Text(T_Dot) + " " + TopicTitle(topic);
+// "加法", "对数", or "物理 · 动能" for a topic of a subject that was dropped.
+std::string App::TopicLabel(int topic) {
+    if (IsOperation(topic) || topic < 100) return TopicTitle(topic);
+    return std::string(SubjectName(TopicSubject(topic))) + " " + Text(T_Dot) + " " + TopicTitle(topic);
 }
 
 std::vector<std::string> App::BuildAdvice() const {
@@ -3055,16 +2972,16 @@ std::vector<std::string> App::BuildAdvice() const {
     char text[160];
     if (weakest) {
         std::snprintf(text, sizeof(text), Text(T_AdviceWeakest),
-            TopicLabel(weakest->subject, weakest->topic).c_str(), weakest->difficulty, weakestAccuracy * 100.0);
+            TopicLabel(weakest->topic).c_str(), weakest->difficulty, weakestAccuracy * 100.0);
         lines.push_back(text);
     }
     if (slowest) {
         std::snprintf(text, sizeof(text), Text(T_AdviceSlower),
-            TopicLabel(slowest->subject, slowest->topic).c_str(), slowest->difficulty, slowest->speedChange * 100.0);
+            TopicLabel(slowest->topic).c_str(), slowest->difficulty, slowest->speedChange * 100.0);
         lines.push_back(text);
     } else if (fastest) {
         std::snprintf(text, sizeof(text), Text(T_AdviceFaster),
-            TopicLabel(fastest->subject, fastest->topic).c_str(), fastest->difficulty, -fastest->speedChange * 100.0);
+            TopicLabel(fastest->topic).c_str(), fastest->difficulty, -fastest->speedChange * 100.0);
         lines.push_back(text);
     }
     if (lines.empty()) {
@@ -3217,7 +3134,9 @@ void App::RenderStatistics(const Layout& layout) {
                 ImGui::EndTooltip();
             }
         }
-        ImGui::SetCursorScreenPos(ImVec2(top.x, ImGui::GetWindowPos().y + honors.Bottom()));
+        // The cursor is set in screen space; the flow's bottom is counted
+        // from the top of the content, so the scroll has to come off it.
+        ImGui::SetCursorScreenPos(ImVec2(top.x, ImGui::GetWindowPos().y + honors.Bottom() - ImGui::GetScrollY()));
     }
     rule();
 
@@ -3343,9 +3262,52 @@ void App::RenderStatistics(const Layout& layout) {
         + 58.0f * s + 6.0f * s + 6.0f * s + (fonts_.caption->FontSize * 1.36f)));
     rule();
 
-    // Speed by subject, topic and difficulty. Years of practice fill this
-    // table with hundreds of rows, so it can be narrowed to one subject and
-    // is ordered by how much was practised.
+    // Seven abilities: how far each operation has come. One thin bar each,
+    // on a scale that runs from the first level to the top.
+    ImGui::TextUnformatted(Text(T_SkillProfile));
+    ImGui::TextDisabled("%s", Text(T_SkillProfileNote));
+    {
+        const float bodySize = ImGui::GetFont()->FontSize;
+        const float lineHeight = bodySize * 1.36f;
+        const float rowHeight = 30.0f * s;
+        const ImVec2 top = ImGui::GetCursorScreenPos();
+        const float full = ImGui::GetContentRegionAvail().x;
+        const float labelWidth = 16.0f * s + std::max(TextWidth(fonts_.body, bodySize, Text(T_Multiplication)),
+            TextWidth(fonts_.body, bodySize, Text(T_Logarithm)));
+        const float valueWidth = 44.0f * s;
+        const float barLeft = top.x + labelWidth;
+        const float barRight = top.x + full - valueWidth;
+        const float barHeight = 3.0f * s;
+        for (int index = 0; index < kOperationCount; ++index) {
+            const int id = OperationAt(index).id;
+            const double skill = session_.Skill(id);
+            const float y = top.y + rowHeight * index;
+            const float textTop = y + (rowHeight - lineHeight) * 0.5f;
+            draw->AddText(fonts_.body, bodySize, ImVec2(top.x, textTop), Rgba(palette_.ink), TopicTitle(id));
+            const float barY = y + rowHeight * 0.5f;
+            draw->AddRectFilled(ImVec2(barLeft, barY - barHeight * 0.5f), ImVec2(barRight, barY + barHeight * 0.5f),
+                Rgba(palette_.hairline), barHeight * 0.5f);
+            // The bar is how far the operation has come on the whole ladder;
+            // the mark on it is the level it is first asked at.
+            const float to = static_cast<float>(skill - 1.0) / (kMaxDifficulty - 1);
+            const float from = static_cast<float>(OperationAt(index).firstLevel - 1) / (kMaxDifficulty - 1);
+            draw->AddRectFilled(ImVec2(barLeft, barY - barHeight * 0.5f),
+                ImVec2(barLeft + std::max((barRight - barLeft) * to, barHeight), barY + barHeight * 0.5f),
+                Rgba(palette_.accent), barHeight * 0.5f);
+            const float mark = barLeft + (barRight - barLeft) * from;
+            draw->AddLine(ImVec2(mark, barY - 5.0f * s), ImVec2(mark, barY + 5.0f * s),
+                Rgba(palette_.inkSoft), 1.5f * s);
+            char value[16];
+            std::snprintf(value, sizeof(value), "%.1f", skill);
+            DrawRight(draw, fonts_.body, bodySize, top.x + full, textTop, Rgba(palette_.inkSoft), value);
+        }
+        ImGui::SetCursorScreenPos(ImVec2(top.x, top.y + rowHeight * kOperationCount));
+    }
+    rule();
+
+    // Speed by topic and difficulty. Years of practice fill this table with
+    // hundreds of rows, so it can be narrowed to one operation and is ordered
+    // by how much was practised.
     ImGui::TextUnformatted(Text(T_SkillTitle));
     ImGui::TextDisabled("%s", Text(T_SkillNote));
     if (statistics_.topics.empty()) {
@@ -3355,18 +3317,25 @@ void App::RenderStatistics(const Layout& layout) {
         const float tableLeft = ImGui::GetCursorPosX();
         flow.Begin(palette_, tableLeft, tableLeft + width,
             ImGui::GetCursorPosY() + 4.0f * s, 30.0f * s, 8.0f * s);
-        if (flow.Chip("subject", Text(T_AllTopics), statsSubject_ == 0)) statsSubject_ = 0;
-        for (int index = 1; index <= kSubjectCount; ++index) {
-            if (flow.Chip("subject", SubjectName(static_cast<Subject>(index)), statsSubject_ == index)) {
-                statsSubject_ = index;
+        if (flow.Chip("operation", Text(T_AllOperations), statsOperation_ == 0)) statsOperation_ = 0;
+        for (int index = 0; index < kOperationCount; ++index) {
+            if (flow.Chip("operation", TopicTitle(OperationAt(index).id), statsOperation_ == index + 1)) {
+                statsOperation_ = index + 1;
             }
+        }
+        if (flow.Chip("operation", Text(T_OldTopics), statsOperation_ == kOperationCount + 1)) {
+            statsOperation_ = kOperationCount + 1;
         }
         // The table starts at the left edge again, under the chips.
         ImGui::SetCursorPos(ImVec2(tableLeft, flow.Bottom() + 8.0f * s));
 
         std::vector<const TopicStat*> rows;
         for (const TopicStat& stat : statistics_.topics) {
-            if (statsSubject_ == 0 || static_cast<int>(stat.subject) == statsSubject_) rows.push_back(&stat);
+            const int index = OperationIndex(stat.topic);
+            if (statsOperation_ == 0
+                || (statsOperation_ == kOperationCount + 1 ? index < 0 : index == statsOperation_ - 1)) {
+                rows.push_back(&stat);
+            }
         }
         std::stable_sort(rows.begin(), rows.end(), [](const TopicStat* first, const TopicStat* second) {
             return first->answered > second->answered;
@@ -3396,7 +3365,7 @@ void App::RenderStatistics(const Layout& layout) {
                 const TopicStat& stat = *row;
                 Row line;
                 for (ImVec4& color : line.colors) color = palette_.ink;
-                line.cells[0] = TopicLabel(stat.subject, stat.topic);
+                line.cells[0] = TopicLabel(stat.topic);
                 std::snprintf(text, sizeof(text), "%d", stat.difficulty);
                 line.cells[1] = text;
                 std::snprintf(text, sizeof(text), "%d", stat.answered);
@@ -3498,32 +3467,15 @@ void App::RenderHistory(const Layout& layout) {
     ImDrawList* draw = ImGui::GetWindowDrawList();
     PageHead(layout, Text(T_HistoryTitle), Text(T_HistoryNote));
 
-    // Filters: subject, a topic of that subject, result and time range. Each
-    // one says what it filters when nothing is filtered. A filter is a line to
-    // write on, with nothing filled in behind it.
-    std::vector<const char*> subjects;
-    subjects.push_back(Text(T_AllSubjects));
-    for (int index = 1; index <= kSubjectCount; ++index) {
-        subjects.push_back(SubjectName(static_cast<Subject>(index)));
+    // Filters: the operation, the result and the time range. Each one says
+    // what it filters when nothing is filtered. A filter is a line to write
+    // on, with nothing filled in behind it.
+    std::vector<const char*> operations;
+    operations.push_back(Text(T_AllOperations));
+    for (int index = 0; index < kOperationCount; ++index) {
+        operations.push_back(TopicTitle(OperationAt(index).id));
     }
-    std::vector<const char*> topics;
-    std::vector<int> topicIds;
-    topics.push_back(Text(T_AllTopicList));
-    topicIds.push_back(0);
-    if (historySubject_ <= 1) {
-        for (int index = 1; index <= kOperationCount; ++index) {
-            topics.push_back(OperationName(static_cast<Operation>(index)));
-            topicIds.push_back(index);
-        }
-    } else {
-        const auto subject = static_cast<Subject>(historySubject_);
-        const int first = FirstTopicOf(subject);
-        for (int index = 0; index < TopicsInSubject(subject); ++index) {
-            topics.push_back(Text(Topic(first + index).title));
-            topicIds.push_back(Topic(first + index).id);
-        }
-    }
-    if (historyTopic_ >= static_cast<int>(topicIds.size())) historyTopic_ = 0;
+    operations.push_back(Text(T_OldTopics));
     const char* const results[] = { Text(T_AllResults), Text(T_Correct), Text(T_Wrong), Text(T_FilterSkipped) };
     const char* const ranges[] = { Text(T_AllTime), Text(T_Last7), Text(T_Last30) };
 
@@ -3545,12 +3497,8 @@ void App::RenderHistory(const Layout& layout) {
     };
     const float rowTop = ImGui::GetCursorPosY();
     ImGui::SetCursorPosX(layout.left);
-    if (select("##historySubject", &historySubject_, subjects.data(), static_cast<int>(subjects.size()), 142.0f)) {
-        historyTopic_ = 0;
-        RefreshHistory();
-    }
-    ImGui::SameLine(0.0f, 26.0f * s);
-    if (select("##historyTopic", &historyTopic_, topics.data(), static_cast<int>(topics.size()), 162.0f)) {
+    if (select("##historyOperation", &historyOperation_, operations.data(),
+        static_cast<int>(operations.size()), 162.0f)) {
         RefreshHistory();
     }
     ImGui::SameLine(0.0f, 26.0f * s);
@@ -3559,8 +3507,13 @@ void App::RenderHistory(const Layout& layout) {
     if (select("##historyRange", &historyRange_, ranges, 3, 142.0f)) RefreshHistory();
     const float filtersEnd = ImGui::GetItemRectMax().x - origin.x;
     const auto matches = [&](const AttemptRecord& record) {
-        if (historySubject_ > 0 && static_cast<int>(record.question.subject) != historySubject_) return false;
-        if (historyTopic_ > 0 && record.question.topic != topicIds[historyTopic_]) return false;
+        if (historyOperation_ > 0) {
+            const int index = OperationIndex(record.question.topic);
+            // The last entry gathers everything that is no longer asked.
+            if (historyOperation_ == kOperationCount + 1 ? index >= 0 : index != historyOperation_ - 1) {
+                return false;
+            }
+        }
         // A question that was passed over is neither right nor wrong.
         if (historyResult_ == 1 && (!record.correct || record.skipped)) return false;
         if (historyResult_ == 2 && (record.correct || record.skipped)) return false;
@@ -3619,7 +3572,7 @@ void App::RenderHistory(const Layout& layout) {
         Row row;
         row.cells[0] = record.displayTime;
         row.cells[1] = record.displayExpression;
-        row.cells[2] = TopicLabel(record.question.subject, record.question.topic);
+        row.cells[2] = TopicLabel(record.question.topic);
         row.cells[3] = record.skipped ? Text(T_Dash) : NumberText(record.givenAnswer);
         row.cells[4] = record.skipped ? Text(T_FilterSkipped) : (record.correct ? Text(T_Correct) : Text(T_Wrong));
         row.cells[5] = record.firstTry ? Text(T_Yes) : Text(T_No);

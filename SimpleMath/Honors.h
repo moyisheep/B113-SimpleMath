@@ -25,7 +25,7 @@ struct HonorProgress {
     int bestStreak = 0;
     int todayAnswered = 0;
     long long totalAnswered = 0;
-    int subjectsSeen = 0;    // bit i: subject i has been practised
+    int operationsSeen = 0;  // bit i: operation i has been practised
     int nightAnswers = 0;    // between midnight and five
     int dawnAnswers = 0;     // between five and seven
     int topLevelAnswers = 0; // right at the first try on the hardest level

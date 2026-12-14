@@ -244,8 +244,9 @@ void Fonts::Load(float displayScale) {
     if (mathRanges.empty()) {
         ImFontGlyphRangesBuilder builder;
         builder.AddRanges(io.Fonts->GetGlyphRangesDefault());
-        // Superscripts and subscripts: powers of ten, binary and hexadecimal.
-        builder.AddText(u8"×÷√²= ?%·−π⁰¹²³⁴⁵⁶⁷⁸⁹⁻₀₁₂₃₄₅₆₇₈₉");
+        // Superscripts and subscripts: powers, binary and hexadecimal; the
+        // constants a question can be built from.
+        builder.AddText(u8"×÷√²³= ?%·−πφ⁰¹²³⁴⁵⁶⁷⁸⁹⁻₀₁₂₃₄₅₆₇₈₉");
         builder.BuildRanges(&mathRanges);
     }
 
