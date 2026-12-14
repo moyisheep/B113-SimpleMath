@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct SDL_Window;
@@ -43,7 +44,7 @@ public:
     void SaveWindowSize(int width, int height);
 
 private:
-    enum class Page { Practice, Statistics, History };
+    enum class Page { Practice, Statistics, History, Settings };
 
     struct Layout {
         float left = 0.0f;
@@ -59,6 +60,53 @@ private:
         float padY = 0.0f;
     };
 
+    // A row of chips that flows from left to right and wraps, so every row
+    // fits whatever language it is written in. Positions are relative to the
+    // window the chips are drawn in.
+    struct ChipFlow {
+        const Palette* palette = nullptr;
+        float left = 0.0f;       // where a row starts
+        float right = 0.0f;      // where a row has to end
+        float start = 0.0f;      // top of the first row
+        float top = 0.0f;        // top of the current row
+        float x = 0.0f;          // where the next chip goes
+        float chipHeight = 34.0f;
+        float gap = 10.0f;
+        int rows = 1;
+
+        void Begin(const Palette& colors, float leftX, float rightX, float topY, float height, float spacing);
+        // Draws one chip and reports whether it was clicked. `locked` greys
+        // the chip out; `dot` puts a colour mark in front of the label.
+        bool Chip(const char* id, const char* label, bool selected, bool locked = false,
+            const ImVec4* dot = nullptr);
+        float Bottom() const { return start + rows * chipHeight + (rows - 1) * gap; }
+    };
+
+    // One card of the settings page: a title, an optional hint and labelled
+    // groups of chips. Its background is drawn behind whatever the card holds.
+    struct Panel {
+        App* app = nullptr;
+        ImDrawList* back = nullptr;
+        float left = 0.0f;
+        float width = 0.0f;
+        float top = 0.0f;
+        float padX = 0.0f;
+        float padY = 0.0f;
+        float labelWidth = 0.0f;
+        int groups = 0;
+        ChipFlow flow;
+
+        void Begin(const char* title, const char* hint = nullptr);
+        void Group(const char* label);
+        void EndGroup();
+        // Small print where the chips of a group would be.
+        void RowText(const char* text);
+        // A line of small print under the last group, in the chips column
+        // and wrapped to the card.
+        void Note(const char* text);
+        void End();
+    };
+
     static int InputCallback(ImGuiInputTextCallbackData* data);
     int FilterInput(ImGuiInputTextCallbackData* data);
 
@@ -67,12 +115,16 @@ private:
     void RenderFooter(const Layout& layout);
     void RenderStatistics(const Layout& layout);
     void RenderHistory(const Layout& layout);
-    void RenderSettings();
+    void RenderSettings(const Layout& layout);
+    void RenderSettingsPractice(Panel& panel);
+    void RenderSettingsAccount(Panel& panel);
+    void RenderSettingsDisplay(Panel& panel);
     void RenderToast(const Layout& layout);
     HeroMetrics MeasureHero(const std::string& expression, const std::string& answer) const;
     std::string ContextLine(const Question& question) const;
     std::vector<std::string> BuildAdvice() const;
     static std::string TopicLabel(Subject subject, int topic);
+    static std::string FitText(ImFont* font, float size, const std::string& text, float maxWidth);
     int ActiveDays() const;
 
     void SubmitCurrentAnswer(bool autoJudged);
@@ -83,12 +135,20 @@ private:
     void RetryPendingAttempts();
     void RefreshStatistics();
     void RefreshHistory();
+    void RefreshAccounts();
     void Navigate(Page page);
     bool LoadAccount();
+    void SwitchAccount(long long id);
     void SwitchAccount(const std::string& name);
-    std::string RandomName() const;
-    void RestartSession();
-    void SetSubject(Subject subject, int topic);
+    void RenameActiveAccount(const std::string& name);
+    void CreateAccount(const std::string& name);
+    void DeleteAccount(long long id);
+    std::vector<int> LoadTopics(Subject subject);
+    void SaveTopics();
+    void ApplyTopicChange();
+    void SetSubject(Subject subject);
+    void SetTopics(std::vector<int> topics);
+    void ToggleTopic(int topic);
     void SetOperation(Operation operation);
     void SetDifficulty(int difficulty);
     void SetDigits(int digits);
@@ -99,7 +159,7 @@ private:
     void SetAccent(int index);
     void ApplyPalette();
     void SetLanguage(Language language);
-    void ShowToast(const std::string& message, double seconds);
+    void ShowToast(const std::string& message, double seconds, bool error = false);
 
     SDL_Window* window_ = nullptr;
     Database database_;
@@ -107,6 +167,7 @@ private:
     Statistics statistics_;
     std::vector<AttemptRecord> history_;
     std::vector<std::string> advice_;
+    std::vector<ProfileInfo> accounts_;
     LevelInfo level_;
     TrainingSettings configuration_;
     TrainingSession session_;
@@ -120,15 +181,16 @@ private:
     bool replayEnabled_ = true;
     int accent_ = 0;
     int settingsTab_ = 0;
-    char nameBuffer_[64]{};
+    int statsSubject_ = 0;
 
     // Answer field. The question clock only runs while the practice page is
-    // visible, no popup is open and the window has focus.
+    // visible and the window has focus.
     char answerBuffer_[32]{};
     ImGuiID answerId_ = 0;
     bool focusAnswer_ = true;
     bool enterRequested_ = false;
     bool clearRequested_ = false;
+    bool backRequested_ = false;
     bool wrongHeld_ = false;
     std::string wrongSnapshot_;
     double wrongClearAt_ = 0.0;
@@ -141,11 +203,18 @@ private:
     double lastInputAt_ = 0.0;
     int lastLength_ = 0;
     bool paused_ = false;
-    bool popupOpen_ = false;
-    bool closePopupRequested_ = false;
-    ImVec2 popupMin_{0.0f, 0.0f};
-    ImVec2 popupMax_{0.0f, 0.0f};
     float hintAlpha_ = 1.0f;
+
+    // Accounts, as shown on the settings page.
+    char nameBuffer_[64]{};
+    char newAccountBuffer_[64]{};
+    bool renaming_ = false;
+    bool focusName_ = false;
+    bool focusNewAccount_ = false;
+    long long deleteConfirmId_ = 0;
+    double deleteConfirmUntil_ = 0.0;
+    std::string renameMessage_;
+    std::string newAccountMessage_;
 
     // Persistence
     long long attemptEventId_ = 0;
@@ -155,6 +224,7 @@ private:
     int todayBase_ = 0;
     int totalDaysBase_ = 0;
     std::string toast_;
+    bool toastError_ = false;
     double toastUntil_ = 0.0;
 
     // Row strings and measurements, rebuilt only when the question changes.
@@ -196,6 +266,12 @@ private:
     float heroSize_ = 0.0f;
     float caretX_ = 0.0f;
     ImVec2 navCenter_[4]{};
+    ImVec2 accountCenter_{0.0f, 0.0f};
+
+    // Where the controls of the account page were drawn, for the UI tests.
+    ImVec2 renameCenter_{0.0f, 0.0f};
+    ImVec2 newAccountCenter_{0.0f, 0.0f};
+    std::vector<std::pair<long long, ImVec2>> deleteCenters_;
 
 #ifdef SMM_UI_TEST
 public:
@@ -209,20 +285,26 @@ public:
     const Question& TestQuestion() const { return session_.currentQuestion(); }
     std::string TestAnswerBuffer() const { return answerBuffer_; }
     bool TestWrongHeld() const { return wrongHeld_; }
-    bool TestPopupOpen() const { return popupOpen_; }
     std::string TestAccountName() const { return database_.ActiveProfileName(); }
     int TestAccountCount() const { return database_.ProfileCount(); }
     void TestSwitchAccount(const std::string& name) { SwitchAccount(name); }
+    void TestRenameAccount(const std::string& name) { RenameActiveAccount(name); }
+    void TestCreateAccount(const std::string& name) { CreateAccount(name); }
+    void TestDeleteAccount(const std::string& name);
     bool TestReplay() const { return session_.IsReplay(); }
     int TestPage() const { return static_cast<int>(page_); }
+    void TestSetSettingsTab(int tab) { settingsTab_ = tab; }
     bool TestAutoJudge() const { return autoJudge_; }
     bool TestDark() const { return dark_; }
     Language TestLanguage() const { return GetLanguage(); }
     void TestSetLanguage(Language language) { SetLanguage(language); }
-    bool TestFeedbackVisible() const { return feedback_.Visible(now_); }
-    bool TestPraiseVisible() const { return praise_.Visible(now_); }
-    bool TestBannerVisible() const { return banner_.Visible(now_); }
-    ImGuiID TestAnswerId() const { return answerId_; }
+    // True when the font really carries the character, not a fallback mark.
+    bool TestHeroHasGlyph(unsigned int codepoint) const {
+        return fonts_.hero->FindGlyphNoFallback(static_cast<ImWchar>(codepoint)) != nullptr;
+    }
+    bool TestBodyHasGlyph(unsigned int codepoint) const {
+        return fonts_.body->FindGlyphNoFallback(static_cast<ImWchar>(codepoint)) != nullptr;
+    }
     ImVec2 TestHeroCenter() const { return heroCenter_; }
     ImVec2 TestHeroMin() const { return heroMin_; }
     ImVec2 TestHeroMax() const { return heroMax_; }
@@ -231,25 +313,44 @@ public:
     float TestHeroSize() const { return heroSize_; }
     float TestCaretX() const { return caretX_; }
     ImVec2 TestNavCenter(int index) const { return navCenter_[index]; }
+    ImVec2 TestAccountCenter() const { return accountCenter_; }
+    ImVec2 TestRenameCenter() const { return renameCenter_; }
+    ImVec2 TestNewAccountCenter() const { return newAccountCenter_; }
+    // Where the delete button of the account with this name is drawn.
+    ImVec2 TestDeleteCenter(const std::string& name) const {
+        for (const ProfileInfo& info : accounts_) {
+            if (info.name != name) continue;
+            for (const auto& entry : deleteCenters_) {
+                if (entry.first == info.id) return entry.second;
+            }
+        }
+        return ImVec2(0.0f, 0.0f);
+    }
+    ImGuiID TestAnswerId() const { return answerId_; }
+    bool TestFeedbackVisible() const { return feedback_.Visible(now_); }
+    bool TestPraiseVisible() const { return praise_.Visible(now_); }
+    bool TestBannerVisible() const { return banner_.Visible(now_); }
     float TestScale() const { return uiScale_; }
-    // True when the font really carries the character, not a fallback mark.
-    bool TestHeroHasGlyph(unsigned int codepoint) const {
-        return fonts_.hero->FindGlyphNoFallback(static_cast<ImWchar>(codepoint)) != nullptr;
+    void TestSetSubject(Subject subject, int topic) {
+        SetSubject(subject);
+        if (topic > 0) SetTopics({ topic });
     }
-    bool TestBodyHasGlyph(unsigned int codepoint) const {
-        return fonts_.body->FindGlyphNoFallback(static_cast<ImWchar>(codepoint)) != nullptr;
+    void TestSetTopics(Subject subject, std::vector<int> topics) {
+        SetSubject(subject);
+        SetTopics(std::move(topics));
     }
-    void TestSetSubject(Subject subject, int topic) { SetSubject(subject, topic); }
+    std::vector<int> TestTopics() const { return configuration_.topics; }
     void TestSetOperation(Operation operation) { SetOperation(operation); }
     void TestSetDigits(int digits) { SetDigits(digits); }
     void TestSetDifficulty(int difficulty) { SetDifficulty(difficulty); }
     Subject TestSubject() const { return configuration_.subject; }
-    int TestTopic() const { return configuration_.topic; }
     int TestDigits() const { return configuration_.digits; }
     void TestSetAutoJudge(bool enabled) { SetAutoJudge(enabled); }
     void TestSetDark(bool enabled) { SetDark(enabled); }
     int TestAccent() const { return accent_; }
     void TestSetAccent(int index) { SetAccent(index); }
+    // The best streak as the statistics page shows it.
+    int TestBestStreak() { return database_.LoadStatistics().bestStreak; }
 #endif
 };
 

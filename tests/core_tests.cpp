@@ -265,7 +265,14 @@ void TestProgression() {
     Check(std::string(smm::EvolutionName(1)) == u8"初露锋芒", "初始等级称谓错误");
     Check(std::string(smm::EvolutionName(5)) == u8"渐入佳境", "等级称谓错误");
     Check(std::string(smm::EvolutionName(12)) == u8"稳步精进" && std::string(smm::EvolutionName(40)) == u8"速算行者"
-        && std::string(smm::EvolutionName(999)) == u8"永恒之数", "长期等级称谓错误");
+        && std::string(smm::EvolutionName(999)) == u8"数的尽头", "长期等级称谓错误");
+    Check(smm::NextTitleLevel(1) == 5 && smm::NextTitleLevel(5) == 10 && smm::NextTitleLevel(100) == 125
+        && smm::NextTitleLevel(200) == 250 && smm::NextTitleLevel(998) == 999 && smm::NextTitleLevel(999) == 0,
+        "下一称号的等级错误");
+    // The ladder never runs dry before the last level.
+    for (int level = 1; level < 999; ++level) {
+        Check(smm::NextTitleLevel(level) > level, "满级之前应始终有下一个称号");
+    }
     smm::SetLanguage(smm::Language::English);
     Check(std::string(smm::EvolutionName(1)) == "First steps", "英文等级称谓错误");
     Check(std::string(smm::OperationName(smm::Operation::Sequence)) == "Multi-step", "英文题型名称错误");
@@ -277,7 +284,7 @@ void TestRetryAndContinuous() {
     smm::TrainingSettings settings;
     settings.mode = smm::TrainingMode::Continuous;
     settings.subject = smm::Subject::Arithmetic;
-    settings.topic = static_cast<int>(smm::Operation::Addition);
+    settings.topics = { static_cast<int>(smm::Operation::Addition) };
     settings.difficulty = 1;
     smm::TrainingSession session;
     session.Start(settings);
@@ -393,7 +400,7 @@ void TestReplay() {
     smm::TrainingSettings settings;
     settings.mode = smm::TrainingMode::Continuous;
     settings.subject = smm::Subject::Arithmetic;
-    settings.topic = static_cast<int>(smm::Operation::Addition);
+    settings.topics = { static_cast<int>(smm::Operation::Addition) };
     settings.difficulty = 1;
     smm::TrainingSession session;
     session.Start(settings);
@@ -426,6 +433,69 @@ void TestReplay() {
         session.SubmitAnswer(session.currentQuestion().answer, 1.0);
     }
     Check(seen == 0, "关闭错题回练后不应回练");
+}
+
+// Several operations at once: every question is one of them, each of them
+// comes up, and nothing else does.
+void TestMultiTopics() {
+    smm::TrainingSettings settings;
+    settings.mode = smm::TrainingMode::Fixed;
+    settings.subject = smm::Subject::Arithmetic;
+    settings.topics = { static_cast<int>(smm::Operation::Addition), static_cast<int>(smm::Operation::Subtraction),
+        static_cast<int>(smm::Operation::Multiplication) };
+    settings.difficulty = 3;
+    smm::TrainingSession session;
+    session.Start(settings);
+    std::set<int> seen;
+    for (int index = 0; index < 600; ++index) {
+        const smm::Question& question = session.currentQuestion();
+        Check(question.subject == smm::Subject::Arithmetic && question.topic >= 1 && question.topic <= 3,
+            "多选运算时只应出现选中的运算，实际题型=" + std::to_string(question.topic));
+        seen.insert(question.topic);
+        session.SubmitAnswer(question.answer, 2.0);
+        session.Advance();
+    }
+    Check(seen.size() == 3, "多选的三种运算都应出现");
+
+    // Several topics of a subject; the subject follows its topics.
+    settings.subject = smm::Subject::Physics;
+    settings.topics = { 141, 143 };
+    session.Start(settings);
+    for (int index = 0; index < 200; ++index) {
+        const smm::Question& question = session.currentQuestion();
+        Check(question.subject == smm::Subject::Physics && (question.topic == 141 || question.topic == 143),
+            "多选题型时只应出现选中的题型");
+        session.SubmitAnswer(question.answer, 2.0);
+        session.Advance();
+    }
+
+    // Unknown ids and duplicates are dropped; an empty list is everything.
+    session.SetTopics(smm::Subject::Arithmetic, { 3, 3, 99, 1 });
+    Check(session.settings().topics.size() == 2, "重复或未知题型应被去掉");
+    session.SetTopics(smm::Subject::Arithmetic, {});
+    session.Advance();
+    std::set<int> kinds;
+    for (int index = 0; index < 400; ++index) {
+        kinds.insert(session.currentQuestion().topic);
+        session.SubmitAnswer(session.currentQuestion().answer, 2.0);
+        session.Advance();
+    }
+    Check(static_cast<int>(kinds.size()) == smm::kOperationCount, "空的多选列表应出全部运算");
+
+    // Skip replaces the question, even one that is waiting for a retry.
+    session.SetTopics(smm::Subject::Arithmetic, { static_cast<int>(smm::Operation::Addition) });
+    session.Advance();
+    const std::string first = session.currentQuestion().Expression();
+    session.SubmitAnswer(session.currentQuestion().answer + 1, 2.0);
+    session.Advance();
+    Check(session.currentQuestion().Expression() == first, "答错后应保持原题");
+    bool replaced = false;
+    for (int index = 0; index < 20 && !replaced; ++index) {
+        session.Skip();
+        replaced = session.currentQuestion().Expression() != first;
+    }
+    Check(replaced, "切换题型应立即换题");
+    Check(session.currentQuestion().retryCount == 0, "换上的题应是新题");
 }
 
 // Accounts are nothing but a name; experience and history stay apart.
@@ -548,11 +618,32 @@ void TestAccounts() {
             "别的账号应有自己独立的设置");
         Check(database.SwitchProfile(first) && database.GetProfileSetting("digits", 0) == 5,
             "切回后账号设置应保留");
+
+        // An account is only a name: it can be looked up, given another name,
+        // added and removed.
+        Check(database.FindProfile("Ming") == second && database.FindProfile("Nobody") == 0, "应能按名字查账号");
+        Check(!database.RenameProfile(first, "MING"), "改成已存在的名字应失败");
+        Check(!database.RenameProfile(first, "   "), "空名字不能改名");
+        Check(database.RenameProfile(first, u8"小 明"), "账号应能改名");
+        Check(database.ActiveProfileName() == u8"小 明" && database.FindProfile(u8"小 明") == first,
+            "改名后应按新名字找到账号");
+        Check(database.LoadProfile().totalXp == 50, "改名不应影响经验");
+        Check(database.CreateProfile("Ming") == 0, "重名账号不能新建");
+        Check(database.CreateProfile("  ") == 0, "空名字不能新建账号");
+        const long long third = database.CreateProfile("Hong");
+        Check(third > 0 && database.ProfileCount() == 3 && database.ActiveProfile() == first,
+            "新建账号不应切换当前账号");
+        Check(database.SwitchProfile(third) && database.LoadProfile().totalXp == 0, "新账号经验为零");
+        Check(database.DeleteProfile(third) && database.ProfileCount() == 2, "账号应能删除");
+        Check(database.FindProfile("Hong") == 0 && database.ActiveProfile() == first,
+            "删除当前账号后应切到剩下的账号");
+        Check(database.DeleteProfile(second) && database.ProfileCount() == 1, "别的账号也应能删除");
+        Check(!database.DeleteProfile(first), "只剩一个账号时不能删除");
     }
     {
         smm::Database database;
         Check(database.Open(path.string()), "账号数据库应能重新打开");
-        Check(database.ActiveProfileName() == u8"闪电 4821", "重开后应沿用上次的账号");
+        Check(database.ActiveProfileName() == u8"小 明", "重开后应沿用上次的账号");
         Check(database.LoadProfile().totalXp == 50, "重开后经验应保留");
     }
     std::filesystem::remove(path);
@@ -575,7 +666,7 @@ void TestDatabase() {
         smm::TrainingSettings settings;
         settings.mode = smm::TrainingMode::Continuous;
         settings.subject = smm::Subject::Arithmetic;
-        settings.topic = static_cast<int>(smm::Operation::Addition);
+        settings.topics = { static_cast<int>(smm::Operation::Addition) };
         Check(database.BeginSession(settings), "连续训练记录应能创建");
         for (int index = 0; index < 5; ++index) {
             smm::Attempt attempt;
@@ -623,6 +714,7 @@ void TestDatabase() {
 
         const auto stats = database.LoadStatistics();
         Check(stats.totalAnswered == 8 && stats.firstSubmissions == 7, "提交与首答计数错误");
+        Check(stats.bestStreak == 5, "统计里的最高连击应为五，实际=" + std::to_string(stats.bestStreak));
         Check(stats.firstTryCorrect == 6, "首答答对计数错误");
         Check(std::fabs(stats.averageSeconds - 3.5) < 0.0001 && stats.medianSamples == 6,
             "首答中位耗时应为三点五秒");
@@ -903,6 +995,7 @@ int main(int argc, char** argv) {
     TestRetryAndContinuous();
     TestMixedSubjects();
     TestReplay();
+    TestMultiTopics();
     TestReplayStorage();
     TestAccounts();
     TestDatabase();

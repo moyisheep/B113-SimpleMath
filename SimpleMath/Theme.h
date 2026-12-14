@@ -31,6 +31,10 @@ Palette MakeDarkPalette();
 // open up with levels. They change how the window looks, never what is asked.
 constexpr int kAccentCount = 8;
 int AccentUnlockLevel(int index);
+// The colour of an accent in the light or the dark theme.
+ImVec4 AccentColor(int index, bool dark);
+// The accent a level unlocks, or -1 when it unlocks none.
+int AccentUnlockedAt(int level);
 void ApplyAccent(Palette& palette, int index, bool dark);
 void ApplyTheme(const Palette& palette, float scale);
 
@@ -51,6 +55,7 @@ struct Fonts {
 float Clamp01(float value);
 float EaseOutCubic(float t);
 float EaseInCubic(float t);
+float EaseInOutCubic(float t);
 float EaseOutBack(float t);
 
 ImU32 Rgba(const ImVec4& color, float alpha = 1.0f);

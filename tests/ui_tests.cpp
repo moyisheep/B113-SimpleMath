@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -547,7 +548,9 @@ void RunChecks(Harness& h) {
     }
     Check(app.TestBannerVisible(), "reaching the next level must be announced");
     Check(app.TestLevel() == 2, "the level must have risen");
-    h.Wait(0.5);
+    h.Wait(0.2);
+    h.Shot("05a-level-up-pulse");
+    h.Wait(0.3);
     h.Shot("05-level-up");
     h.Wait(0.6);
     h.Shot("06-unlock");
@@ -578,24 +581,27 @@ void RunChecks(Harness& h) {
     app.TestSetAutoJudge(true);
 
     Trace("settings");
-    // Settings: opens from the header, closes on an outside click, focus returns.
+    // Settings: a page of its own, reached from the header; Escape goes back.
     h.Click(app.TestNavCenter(3));
     h.Frames(2);
-    Check(app.TestPopupOpen(), "the settings button must open the settings");
+    Check(app.TestPage() == 3, "the settings button must open the settings page");
     // ImGui reports duplicate identifiers when the mouse hovers the offending
-    // control, so sweep the pointer across the whole popup. Labels such as "1"
-    // appear both as a level and as a digit count and must stay distinct.
+    // control, so sweep the pointer across every tab of the page. Labels such
+    // as "1" appear both as a level and as a digit count and must stay distinct.
     {
-        ImGuiWindow* popup = nullptr;
+        // Child windows are not in the name table: look through the list.
+        ImGuiWindow* page = nullptr;
         for (ImGuiWindow* candidate : ImGui::GetCurrentContext()->Windows) {
-            if (std::string(candidate->Name).rfind("##Popup_", 0) == 0) popup = candidate;
+            if (std::string(candidate->Name).rfind("SimpleMathRoot/MainContent", 0) == 0) page = candidate;
         }
-        Check(popup != nullptr, "the settings popup window must exist");
+        Check(page != nullptr, "the settings page must exist");
         int conflicts = 0;
-        if (popup) {
-            for (float y = popup->Pos.y + 20; y < popup->Pos.y + popup->Size.y - 10; y += 25) {
+        for (int tab = 0; tab < 3 && page != nullptr; ++tab) {
+            app.TestSetSettingsTab(tab);
+            h.Frames(2);
+            for (float y = page->Pos.y + 20; y < page->Pos.y + page->Size.y - 10; y += 34) {
                 Trace("sweep row " + std::to_string(static_cast<int>(y)));
-            for (float x = popup->Pos.x + 20; x < popup->Pos.x + popup->Size.x - 10; x += 35) {
+                for (float x = page->Pos.x + 20; x < page->Pos.x + page->Size.x - 10; x += 35) {
                     h.Hover(ImVec2(x, y));
                     if (ImGui::GetCurrentContext()->DebugDrawIdConflictsCount != 0) ++conflicts;
                 }
@@ -603,21 +609,37 @@ void RunChecks(Harness& h) {
         }
         Check(conflicts == 0, "the settings must not contain controls with duplicate identifiers");
     }
-    h.Shot("07-settings");
-    h.Click(ImVec2(575.0f * h.scale, 300.0f * h.scale));
+    app.TestSetSettingsTab(0);
     h.Frames(2);
-    Check(app.TestPopupOpen(), "a click inside the settings must keep them open");
+    h.Shot("07-settings");
+    app.TestSetLanguage(smm::Language::English);
+    h.Frames(3);
+    h.Shot("07d-settings-english");
+    app.TestSetLanguage(smm::Language::Chinese);
+    h.Frames(2);
+    app.TestSetSettingsTab(2);
+    h.Frames(3);
+    h.Shot("07c-settings-display");
+    app.TestSetSettingsTab(1);
+    h.Frames(3);
+    h.Shot("07b-settings-account");
     h.Press(SDLK_ESCAPE);
     h.Frames(2);
-    Check(!app.TestPopupOpen(), "Escape must close the settings");
-    Check(h.AnswerActive(), "closing the settings must return focus to the answer field");
+    Check(app.TestPage() == 0, "Escape must return to practice");
+    Check(h.AnswerActive(), "leaving the settings must return focus to the answer field");
     h.Click(app.TestNavCenter(3));
     h.Frames(2);
-    Check(app.TestPopupOpen(), "the settings button must open the settings again");
-    h.Click(ImVec2(40.0f * h.scale, 200.0f * h.scale));
+    Check(app.TestPage() == 3, "the settings button must open the settings page again");
+    h.Click(app.TestNavCenter(0));
     h.Frames(2);
-    Check(!app.TestPopupOpen(), "clicking outside must close the settings");
-    Check(h.AnswerActive(), "closing the settings must return focus to the answer field");
+    Check(app.TestPage() == 0, "clicking Practice must leave the settings");
+    Check(h.AnswerActive(), "leaving the settings must return focus to the answer field");
+    h.Click(app.TestAccountCenter());
+    h.Frames(2);
+    Check(app.TestPage() == 3, "clicking the account name must open the accounts");
+    h.Click(app.TestNavCenter(0));
+    h.Frames(2);
+    Check(app.TestPage() == 0 && h.AnswerActive(), "Practice must come back with the field focused");
 
     Trace("digits");
     // A fixed digit count: the next question must have that many digits.
@@ -640,6 +662,7 @@ void RunChecks(Harness& h) {
     h.Click(app.TestNavCenter(1));
     h.Frames(3);
     Check(HasWindow("SimpleMathRoot/MainContent"), "the statistics page must be reachable");
+    Check(app.TestBestStreak() >= 5, "the statistics must show the best streak, not zero");
     h.Shot("08-statistics");
     h.Click(app.TestNavCenter(2));
     h.Frames(3);
@@ -700,6 +723,8 @@ void RunChecks(Harness& h) {
         smm::Subject::Biology, smm::Subject::Computing }) {
         Trace("topic subject " + std::to_string(static_cast<int>(subject)));
         app.TestSetSubject(subject, 0);
+        h.Frames(3);
+        Check(app.TestQuestion().subject == subject, "the chosen subject must be asked at once");
         h.Wait(0.25);
         h.Type(app.TestQuestion().AnswerText());
         h.Wait(0.3);
@@ -711,6 +736,27 @@ void RunChecks(Harness& h) {
         if (subject == smm::Subject::Computing) h.Shot("03g-computing");
     }
     app.TestSetSubject(smm::Subject::Mixed, 0);
+
+    Trace("multi");
+    // Several operations at once: only the chosen ones come up, and all of them do.
+    app.TestSetTopics(smm::Subject::Arithmetic, { 1, 2, 3 });
+    h.Frames(3);
+    Check(app.TestTopics().size() == 3, "the chosen operations must be kept");
+    std::set<int> operations;
+    for (int index = 0; index < 24; ++index) {
+        const smm::Question question = app.TestQuestion();
+        Check(question.subject == smm::Subject::Arithmetic && question.topic >= 1 && question.topic <= 3,
+            "only the chosen operations may come up");
+        operations.insert(question.topic);
+        h.Wait(0.2);
+        h.Type(app.TestQuestion().AnswerText());
+    }
+    Check(operations.size() == 3, "every chosen operation must come up");
+    h.Wait(0.3);
+    h.Shot("03h-multi");
+    app.TestSetTopics(smm::Subject::Arithmetic, {});
+    h.Frames(2);
+    Check(app.TestTopics().empty(), "an empty selection means all operations");
 
     Trace("dark");
     // Dark theme with both kinds of feedback.
@@ -746,7 +792,54 @@ void RunChecks(Harness& h) {
     h.Frames(3);
     Check(app.TestAccountName() == u8"测试账号", "a new name must create a new account");
     Check(app.TestXp() == 0 && app.TestAccountCount() == 2, "a new account starts without experience");
+    h.Wait(0.4);
     h.Shot("15-account");
+    Trace("rename");
+    // On the page itself: click 改名, clear the field, type a name, Enter.
+    h.Click(app.TestNavCenter(3));
+    h.Frames(2);
+    app.TestSetSettingsTab(1);
+    h.Frames(3);
+    h.Click(app.TestRenameCenter());
+    h.Frames(3);
+    for (std::size_t index = 0; index < app.TestAccountName().size() + 1; ++index) h.Press(SDLK_BACKSPACE);
+    h.Type(u8"小明");
+    h.Press(SDLK_RETURN);
+    h.Frames(2);
+    Check(app.TestAccountName() == u8"小明" && app.TestAccountCount() == 2, "an account must be renamable on the page");
+    app.TestRenameAccount(firstAccount);
+    h.Frames(2);
+    Check(app.TestAccountName() == u8"小明", "a name that is taken must be refused");
+    Trace("create and delete");
+    // A name that is taken is refused; a new one creates an account and switches to it.
+    h.Click(app.TestNewAccountCenter());
+    h.Frames(3);
+    h.Type(firstAccount);
+    h.Press(SDLK_RETURN);
+    h.Frames(2);
+    Check(app.TestAccountCount() == 2 && app.TestAccountName() == u8"小明", "a name that is taken must be refused on the page");
+    for (std::size_t index = 0; index < firstAccount.size() + 1; ++index) h.Press(SDLK_BACKSPACE);
+    h.Type(u8"临时");
+    h.Press(SDLK_RETURN);
+    h.Frames(3);
+    Check(app.TestAccountCount() == 3 && app.TestAccountName() == u8"临时", "an account must be creatable on the page");
+    app.TestSwitchAccount(u8"小明");
+    h.Frames(3);
+    // Removing takes two clicks on the same button.
+    h.Click(app.TestDeleteCenter(u8"临时"));
+    h.Frames(3);
+    Check(app.TestAccountCount() == 3, "the first click must only ask for confirmation");
+    h.Click(app.TestDeleteCenter(u8"临时"));
+    h.Frames(3);
+    Check(app.TestAccountCount() == 2 && app.TestAccountName() == u8"小明", "an account must be removable");
+    h.Shot("16-accounts");
+    app.TestSetLanguage(smm::Language::English);
+    h.Frames(3);
+    h.Shot("16b-accounts-english");
+    app.TestSetLanguage(smm::Language::Chinese);
+    h.Frames(2);
+    h.Click(app.TestNavCenter(0));
+    h.Frames(3);
     Trace("switch back");
     app.TestSwitchAccount(firstAccount);
     h.Frames(3);
@@ -768,6 +861,22 @@ void RunChecks(Harness& h) {
     }
     Check(h.AnswerActive(), "small window: the field must stay active");
     h.Shot("13-small");
+    // The level-up lines must fit between the subject bar and the question
+    // even here, where the stage is at its shortest.
+    for (int index = 0; index < 60 && !app.TestBannerVisible(); ++index) {
+        h.Wait(0.25);
+        h.Type(app.TestQuestion().AnswerText());
+    }
+    Check(app.TestBannerVisible(), "small window: a level up must be announced");
+    h.Wait(0.5);
+    h.Shot("13b-small-level-up");
+    h.Wait(2.6);
+    h.Click(app.TestNavCenter(3));
+    h.Frames(3);
+    h.Shot("13c-small-settings");
+    h.Click(app.TestNavCenter(0));
+    h.Frames(3);
+    Check(h.AnswerActive(), "small window: the field must stay active after the settings");
 }
 
 } // namespace

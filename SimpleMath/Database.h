@@ -19,6 +19,8 @@ struct ProfileInfo {
     std::string name;
     int totalXp = 0;
     int bestStreak = 0;
+    int answered = 0;        // questions ever submitted under this account
+    std::string lastSeen;    // when it was last used: "YYYY-MM-DD HH:MM:SS"
 };
 
 struct DailyStat {
@@ -116,14 +118,25 @@ public:
     bool SetProfileSetting(const std::string& key, int value);
 
     // Accounts. Everything that is practised, earned or remembered belongs to
-    // the active one; switching is nothing more than a name.
+    // the active one; an account is nothing more than a name that tells apart
+    // the people sharing this computer.
     long long ActiveProfile() const { return activeProfileId_; }
     const std::string& ActiveProfileName() const { return activeProfileName_; }
     // Switches to the account with this name and creates it when it is new.
     // Returns its id, or 0 when the name is empty.
     long long SwitchProfile(const std::string& name);
     bool SwitchProfile(long long id);
-    std::vector<ProfileInfo> ListProfiles(int limit = 8);
+    // The id of the account with this name, or 0 when there is none.
+    long long FindProfile(const std::string& name);
+    // Adds an account. Returns its id, or 0 when the name is empty or taken.
+    long long CreateProfile(const std::string& name);
+    // Gives an account a new name. False when the name is empty or taken by
+    // another account.
+    bool RenameProfile(long long id, const std::string& name);
+    // Removes an account with everything it owns: answers, sessions, settings.
+    // False when it is the only account left.
+    bool DeleteProfile(long long id);
+    std::vector<ProfileInfo> ListProfiles(int limit = 50);
     // Number of accounts, for a const view of the database.
     int ProfileCount() const { return profileCount_; }
 

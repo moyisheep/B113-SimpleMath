@@ -28,6 +28,24 @@ bool Chance(std::mt19937& random, double probability) {
     return std::uniform_real_distribution<double>(0.0, 1.0)(random) < probability;
 }
 
+// The levels at which the title changes: every five at first, then at every
+// milestone, up to the last level.
+const int kTitleLevels[] = {
+    1, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 60, 70, 80, 90, 100, 125, 150, 200,
+    250, 300, 400, 500, 600, 700, 800, 900, 999
+};
+constexpr int kTitleCount = static_cast<int>(sizeof(kTitleLevels) / sizeof(kTitleLevels[0]));
+
+// The topics that exist, each once, in the order they were chosen.
+std::vector<int> KnownTopics(const std::vector<int>& topics) {
+    std::vector<int> kept;
+    for (int id : topics) {
+        const bool exists = (id >= 1 && id <= kOperationCount) || FindTopic(id) != nullptr;
+        if (exists && std::find(kept.begin(), kept.end(), id) == kept.end()) kept.push_back(id);
+    }
+    return kept;
+}
+
 // A number with exactly `digits` digits. Each digit is drawn from the top of
 // the range with probability `bias`, which makes the arithmetic harder.
 int BiasedNumber(std::mt19937& random, int digits, double bias, int lowDigit) {
@@ -374,9 +392,10 @@ void TrainingSession::Reset(const TrainingSettings& settings) {
     settings_.digits = std::max(0, std::min(kMaxDigits, settings_.digits));
     settings_.questionCount = std::max(1, settings_.questionCount);
     settings_.sprintSeconds = std::max(10, settings_.sprintSeconds);
-    if (settings_.topic >= 1 && settings_.topic <= kOperationCount) {
-        settings_.subject = Subject::Arithmetic; // an arithmetic operation was chosen
-    }
+    settings_.topics = KnownTopics(settings.topics);
+    // A chosen topic brings its subject with it: an arithmetic operation was
+    // chosen, or a topic of another subject.
+    if (!settings_.topics.empty()) settings_.subject = TopicSubject(settings_.topics.front());
     attempts_.clear();
     replay_.clear();
     previousPrompt_.clear();
@@ -411,10 +430,10 @@ void TrainingSession::Start(const TrainingSettings& settings) {
 
 void TrainingSession::GenerateNext() {
     Subject subject = settings_.subject;
-    int topic = settings_.topic;
-    if (topic >= 1 && topic <= kOperationCount) {
-        subject = Subject::Arithmetic;
-    } else if (topic >= 100) {
+    int topic = 0;
+    if (!settings_.topics.empty()) {
+        topic = settings_.topics[RandomInt(generator_.random(), 0,
+            static_cast<int>(settings_.topics.size()) - 1)];
         subject = TopicSubject(topic);
     } else if (subject == Subject::Mixed) {
         subject = PickSubject(Subject::Mixed, generator_.random());
@@ -424,9 +443,14 @@ void TrainingSession::GenerateNext() {
     if (replayEnabled_ && sinceReplay_ >= 3 && !replay_.empty()
         && Chance(generator_.random(), 0.15)) {
         // A question that was missed comes back, as if it were new. Only one
-        // of the subject being practised: a chosen subject stays chosen.
-        const auto found = std::find_if(replay_.begin(), replay_.end(),
-            [&](const Question& queued) { return queued.subject == subject && (topic == 0 || queued.topic == topic); });
+        // of what is being practised: a chosen subject or topic stays chosen.
+        const auto chosen = [&](const Question& queued) {
+            return queued.subject == subject
+                && (settings_.topics.empty()
+                    || std::find(settings_.topics.begin(), settings_.topics.end(), queued.topic)
+                        != settings_.topics.end());
+        };
+        const auto found = std::find_if(replay_.begin(), replay_.end(), chosen);
         if (found != replay_.end()) {
             currentQuestion_ = *found;
             replay_.erase(found);
@@ -566,13 +590,21 @@ void TrainingSession::Advance() {
 }
 
 void TrainingSession::SetSubject(Subject subject, int topic) {
-    settings_.subject = subject;
-    settings_.topic = topic;
+    SetTopics(subject, topic > 0 ? std::vector<int>{ topic } : std::vector<int>{});
+}
+
+void TrainingSession::SetTopics(Subject subject, std::vector<int> topics) {
+    settings_.topics = KnownTopics(topics);
+    settings_.subject = settings_.topics.empty() ? subject : TopicSubject(settings_.topics.front());
 }
 
 void TrainingSession::SetOperation(Operation operation) {
-    settings_.subject = Subject::Arithmetic;
-    settings_.topic = static_cast<int>(operation);
+    SetTopics(Subject::Arithmetic, { static_cast<int>(operation) });
+}
+
+void TrainingSession::Skip() {
+    if (!active_ || finished_) return;
+    GenerateNext();
 }
 
 void TrainingSession::SetDifficulty(int difficulty) {
@@ -702,16 +734,19 @@ const char* RankName(int level) {
 }
 
 const char* EvolutionName(int level) {
-    // A new title every five levels at first, then at every milestone. It is
-    // a keepsake, not a lock: nothing in the trainer depends on it.
-    static const int levels[] = {
-        1, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 60, 70, 80, 90, 100, 125, 150, 200
-    };
+    // A keepsake, not a lock: nothing in the trainer depends on the title.
     int index = 0;
-    for (int step = 0; step < 19; ++step) {
-        if (level >= levels[step]) index = step;
+    for (int step = 0; step < kTitleCount; ++step) {
+        if (level >= kTitleLevels[step]) index = step;
     }
     return Text(static_cast<TextId>(T_Title01 + index));
+}
+
+int NextTitleLevel(int level) {
+    for (int step = 0; step < kTitleCount; ++step) {
+        if (kTitleLevels[step] > level) return kTitleLevels[step];
+    }
+    return 0;
 }
 
 const char* OperationName(Operation operation) {

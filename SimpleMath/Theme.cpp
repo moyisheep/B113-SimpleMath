@@ -144,6 +144,19 @@ int AccentUnlockLevel(int index) {
     return kAccents[std::clamp(index, 0, kAccentCount - 1)].unlockLevel;
 }
 
+ImVec4 AccentColor(int index, bool dark) {
+    const Accent& accent = kAccents[std::clamp(index, 0, kAccentCount - 1)];
+    const int* colour = dark ? accent.dark : accent.light;
+    return Rgb(colour[0], colour[1], colour[2]);
+}
+
+int AccentUnlockedAt(int level) {
+    for (int index = 0; index < kAccentCount; ++index) {
+        if (kAccents[index].unlockLevel == level) return index;
+    }
+    return -1;
+}
+
 void ApplyAccent(Palette& palette, int index, bool dark) {
     const Accent& accent = kAccents[std::clamp(index, 0, kAccentCount - 1)];
     const int* colour = dark ? accent.dark : accent.light;
@@ -279,6 +292,11 @@ float EaseOutCubic(float t) {
 float EaseInCubic(float t) {
     t = Clamp01(t);
     return t * t * t;
+}
+
+float EaseInOutCubic(float t) {
+    t = Clamp01(t);
+    return t < 0.5f ? 4.0f * t * t * t : 1.0f - 4.0f * (1.0f - t) * (1.0f - t) * (1.0f - t);
 }
 
 float EaseOutBack(float t) {

@@ -41,7 +41,12 @@ enum class TrainingMode {
 
 struct TrainingSettings {
     Subject subject = Subject::Mixed;
-    int topic = 0;              // 0 = anything the subject offers; 1..9 arithmetic; 100+ a subject topic
+    // The topics to ask. Empty means every topic the subject offers; one or
+    // more ids (1..kOperationCount for arithmetic, 100+ for subject topics)
+    // keep the questions to those topics. A chosen topic brings its subject
+    // with it, so several operations or several topics can be practised
+    // together while everything else stays as it was.
+    std::vector<int> topics;
     TrainingMode mode = TrainingMode::Practice;
     int difficulty = 1;
     int digits = 0; // 0 follows the difficulty ladder
@@ -132,8 +137,15 @@ public:
     AnswerResult SubmitAnswer(double answer, double elapsedSeconds);
     bool IsCorrect(double answer) const { return Accepts(currentQuestion_, answer); }
     void Advance();
+    // One topic of a subject; topic 0 means every topic the subject offers.
     void SetSubject(Subject subject, int topic);
+    // Several topics at once; an empty list means every topic of the subject.
+    void SetTopics(Subject subject, std::vector<int> topics);
     void SetOperation(Operation operation);
+    // Replaces the current question with the next one, whatever state the
+    // current one is in. Changing what is practised uses this: the question on
+    // screen would never be asked again.
+    void Skip();
     void SetDifficulty(int difficulty);
     void SetDigits(int digits);
     void EnableAdaptive();
@@ -217,6 +229,8 @@ int MaxDigits(Operation operation);
 int DifficultyForDigits(int digits);
 const char* RankName(int level);
 const char* EvolutionName(int level);
+// The level at which the title next changes; 0 when the ladder is complete.
+int NextTitleLevel(int level);
 const char* OperationName(Operation operation);
 const char* OperationSymbol(Operation operation);
 const char* OperationKey(Operation operation);

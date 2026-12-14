@@ -6,19 +6,16 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
-#include <array>
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <random>
 
 namespace smm {
 namespace {
 
 constexpr const char* kRootWindow = "SimpleMathRoot";
-constexpr const char* kSettingsPopup = "PracticeSettings";
 constexpr float kHeaderHeight = 64.0f;
 constexpr float kFooterHeight = 76.0f;
 constexpr float kHeroSize = 72.0f;
@@ -26,6 +23,13 @@ constexpr float kHeroMinSize = 34.0f;
 constexpr float kAnswerSize = 54.0f;
 constexpr float kHeroGap = 30.0f;
 constexpr float kWrongHoldSeconds = 0.38f;
+// The answered question leaves upwards and is gone before the next one fades
+// in, so two big numbers are never drawn on top of each other.
+constexpr float kSwapOutSeconds = 0.10f;
+constexpr float kEnterDelay = 0.09f;
+constexpr float kEnterSeconds = 0.18f;
+constexpr float kLevelFlashSeconds = 0.9f;
+constexpr float kLevelHoldSeconds = 0.25f; // the bar stays full this long after a level up
 constexpr double kGuardSeconds = 0.15;
 constexpr double kMaxFrameDelta = 0.1;
 
@@ -88,6 +92,61 @@ std::string ShortTime(const std::string& value) {
     return value.size() >= 16 ? value.substr(5, 11) : value;
 }
 
+bool Contains(const std::vector<int>& values, int value) {
+    return std::find(values.begin(), values.end(), value) != values.end();
+}
+
+// Small print, wrapped at `rightX` (an x relative to the window).
+void WrappedText(const char* text, float rightX) {
+    ImGui::PushTextWrapPos(rightX);
+    ImGui::TextDisabled("%s", text);
+    ImGui::PopTextWrapPos();
+}
+
+// The topics chosen for a subject are remembered as a bit mask: bit i is the
+// i-th topic of the subject (for arithmetic, the i-th operation).
+std::vector<int> TopicsOfMask(Subject subject, int mask) {
+    std::vector<int> topics;
+    if (subject == Subject::Arithmetic) {
+        for (int operation = 1; operation <= kOperationCount; ++operation) {
+            if (mask & (1 << (operation - 1))) topics.push_back(operation);
+        }
+        return topics;
+    }
+    const int first = FirstTopicOf(subject);
+    for (int index = 0; first >= 0 && index < TopicsInSubject(subject); ++index) {
+        if (mask & (1 << index)) topics.push_back(Topic(first + index).id);
+    }
+    return topics;
+}
+
+int MaskOfTopics(Subject subject, const std::vector<int>& topics) {
+    int mask = 0;
+    if (subject == Subject::Arithmetic) {
+        for (int id : topics) {
+            if (id >= 1 && id <= kOperationCount) mask |= 1 << (id - 1);
+        }
+        return mask;
+    }
+    const int first = FirstTopicOf(subject);
+    for (int id : topics) {
+        for (int index = 0; first >= 0 && index < TopicsInSubject(subject); ++index) {
+            if (Topic(first + index).id == id) mask |= 1 << index;
+        }
+    }
+    return mask;
+}
+
+// How many topics a subject offers to choose from.
+int TopicChoiceCount(Subject subject) {
+    if (subject == Subject::Arithmetic) return kOperationCount;
+    return subject == Subject::Mixed ? 0 : TopicsInSubject(subject);
+}
+
+std::string TopicSettingKey(Subject subject) {
+    return subject == Subject::Arithmetic ? "ops" : "topics." + std::to_string(static_cast<int>(subject));
+}
+
 } // namespace
 
 float WindowDisplayScale(SDL_Window* window) {
@@ -148,7 +207,9 @@ bool App::Initialize(SDL_Window* window, const std::string& databasePath, float 
     window_ = window;
     // Until the stored choice is known, names are made in the system language.
     smm::SetLanguage(DetectSystemLanguage());
-    if (!database_.Open(databasePath, RandomName())) return false;
+    // An account only tells apart who uses this computer, so the first one is
+    // simply "me" until somebody gives it a name.
+    if (!database_.Open(databasePath, Text(T_DefaultAccountName))) return false;
 
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
@@ -159,7 +220,6 @@ bool App::Initialize(SDL_Window* window, const std::string& databasePath, float 
     SetLanguage(storedLanguage < 0 ? DetectSystemLanguage()
         : static_cast<Language>(std::clamp(storedLanguage, 0, 1)));
     dark_ = database_.GetSetting("dark", 0) != 0;
-    accent_ = std::clamp(database_.GetSetting("accent", 0), 0, kAccentCount - 1);
     ApplyPalette();
     fonts_.Load(uiScale_);
 
@@ -178,20 +238,22 @@ bool App::Initialize(SDL_Window* window, const std::string& databasePath, float 
     return true;
 }
 
-// A name for an account nobody has named yet.
-std::string App::RandomName() const {
-    static const char* const chinese[] = {
-        u8"闪电", u8"微风", u8"青松", u8"海浪", u8"星辰", u8"晨光", u8"流云", u8"飞鸟"
-    };
-    static const char* const english[] = {
-        "Swift", "Breeze", "Pine", "Wave", "Star", "Dawn", "Cloud", "Finch"
-    };
-    std::random_device device;
-    std::mt19937 random(device());
-    const int word = static_cast<int>(random() % 8);
-    const int number = 1000 + static_cast<int>(random() % 9000);
-    const std::string text = GetLanguage() == Language::Chinese ? chinese[word] : english[word];
-    return text + " " + std::to_string(number);
+// The topics a subject had chosen. Every subject remembers its own.
+std::vector<int> App::LoadTopics(Subject subject) {
+    if (subject == Subject::Mixed) return {};
+    const int stored = database_.GetProfileSetting(TopicSettingKey(subject), -1);
+    if (stored >= 0) return TopicsOfMask(subject, stored);
+    // An earlier version kept a single topic.
+    const int single = database_.GetProfileSetting("topic", 0);
+    const bool exists = (single >= 1 && single <= kOperationCount) || FindTopic(single) != nullptr;
+    if (exists && TopicSubject(single) == subject) return { single };
+    return {};
+}
+
+void App::SaveTopics() {
+    if (configuration_.subject == Subject::Mixed) return;
+    database_.SetProfileSetting(TopicSettingKey(configuration_.subject),
+        MaskOfTopics(configuration_.subject, configuration_.topics));
 }
 
 // Everything that belongs to the account in use: experience, history, what
@@ -204,20 +266,39 @@ bool App::LoadAccount() {
     totalDaysBase_ = statistics_.totalDays;
     configuration_.mode = database_.GetProfileSetting("adaptive", 1) == 0
         ? TrainingMode::Fixed : TrainingMode::Continuous;
-    // An "operation" saved by an earlier version is the arithmetic topic.
     const bool hasSubject = database_.GetProfileSetting("subject", -1) >= 0;
-    configuration_.subject = static_cast<Subject>(std::clamp(
-        database_.GetProfileSetting("subject", 0), 0, kSubjectCount));
-    configuration_.topic = hasSubject ? database_.GetProfileSetting("topic", 0)
-        : std::clamp(database_.GetProfileSetting("operation", 0), 0, kOperationCount);
-    if (configuration_.topic >= 1 && configuration_.topic <= kOperationCount) {
-        configuration_.subject = Subject::Arithmetic;
-    } else if (FindTopic(configuration_.topic) == nullptr) {
-        configuration_.topic = 0;
+    if (hasSubject) {
+        configuration_.subject = static_cast<Subject>(std::clamp(
+            database_.GetProfileSetting("subject", 0), 0, kSubjectCount));
+        configuration_.topics = LoadTopics(configuration_.subject);
+        if (configuration_.subject == Subject::Mixed && configuration_.topics.empty()) {
+            // An earlier version kept one arithmetic operation next to "mixed".
+            const int single = database_.GetProfileSetting("topic", 0);
+            if (single >= 1 && single <= kOperationCount) {
+                configuration_.subject = Subject::Arithmetic;
+                configuration_.topics = { single };
+            }
+        }
+    } else {
+        // Versions before subjects stored one arithmetic operation.
+        const int operation = std::clamp(database_.GetProfileSetting("operation", 0), 0, kOperationCount);
+        configuration_.subject = operation >= 1 ? Subject::Arithmetic : Subject::Mixed;
+        configuration_.topics = operation >= 1 ? std::vector<int>{ operation } : std::vector<int>{};
     }
     configuration_.difficulty = std::clamp(database_.GetProfileSetting("difficulty", 1), 1, kMaxDifficulty);
     configuration_.digits = std::clamp(database_.GetProfileSetting("digits", 0), 0, kMaxDigits);
     autoJudge_ = database_.GetProfileSetting("auto_judge", 1) != 0;
+    // The accent is a keepsake of this account's level: one it has not
+    // reached yet is not shown.
+    accent_ = std::clamp(database_.GetProfileSetting("accent", 0), 0, kAccentCount - 1);
+    if (GetLevelInfo(profile_.totalXp).level < AccentUnlockLevel(accent_)) accent_ = 0;
+    ApplyPalette();
+    renaming_ = false;
+    focusName_ = false;
+    focusNewAccount_ = false;
+    deleteConfirmId_ = 0;
+    renameMessage_.clear();
+    newAccountMessage_.clear();
 
     session_.Start(configuration_);
     // What the player is good at in each subject is remembered between runs.
@@ -235,12 +316,17 @@ bool App::LoadAccount() {
     return database_.BeginSession(configuration_);
 }
 
-// A name is all it takes to change accounts; a new name starts a new one.
-void App::SwitchAccount(const std::string& name) {
-    if (name.empty()) return;
+void App::RefreshAccounts() {
+    accounts_ = database_.ListProfiles();
+}
+
+// Changing who is using the computer: everything on screen belongs to the
+// account being left, and the new one starts with its own.
+void App::SwitchAccount(long long id) {
+    if (id <= 0 || id == database_.ActiveProfile()) return;
     RetryPendingAttempts();
     SaveActiveSession();
-    if (database_.SwitchProfile(name) <= 0) return;
+    if (!database_.SwitchProfile(id)) return;
     savedAttempts_ = 0;
     pendingAttempts_.clear();
     questionCacheValid_ = false;
@@ -253,10 +339,81 @@ void App::SwitchAccount(const std::string& name) {
     ClearAnswer();
     focusAnswer_ = true;
     LoadAccount();
+    RefreshAccounts();
     sessionStartedAt_ = SteadySeconds();
     questionElapsed_ = 0.0;
     questionShownAt_ = SteadySeconds();
     xpFractionShown_ = GetLevelInfo(profile_.totalXp).Fraction();
+}
+
+// A name is all it takes to change accounts; a new name starts a new one.
+void App::SwitchAccount(const std::string& name) {
+    if (name.empty()) return;
+    long long id = database_.FindProfile(name);
+    if (id <= 0) id = database_.CreateProfile(name);
+    SwitchAccount(id);
+}
+
+void App::RenameActiveAccount(const std::string& name) {
+    if (name.find_first_not_of(" \t") == std::string::npos) {
+        renameMessage_ = Text(T_NameEmpty);
+        focusName_ = true;
+        return;
+    }
+    if (!database_.RenameProfile(database_.ActiveProfile(), name)) {
+        renameMessage_ = Text(T_NameTaken);
+        focusName_ = true;
+        return;
+    }
+    renameMessage_.clear();
+    renaming_ = false;
+    RefreshAccounts();
+    char message[128];
+    std::snprintf(message, sizeof(message), Text(T_Renamed), database_.ActiveProfileName().c_str());
+    ShowToast(message, 2.5);
+}
+
+void App::CreateAccount(const std::string& name) {
+    if (name.find_first_not_of(" \t") == std::string::npos) {
+        newAccountMessage_ = Text(T_NameEmpty);
+        focusNewAccount_ = true;
+        return;
+    }
+    const long long id = database_.CreateProfile(name);
+    if (id <= 0) {
+        newAccountMessage_ = Text(T_NameTaken);
+        focusNewAccount_ = true;
+        return;
+    }
+    newAccountMessage_.clear();
+    newAccountBuffer_[0] = '\0';
+    SwitchAccount(id);
+    char message[128];
+    std::snprintf(message, sizeof(message), Text(T_AccountCreated), database_.ActiveProfileName().c_str());
+    ShowToast(message, 2.5);
+}
+
+void App::DeleteAccount(long long id) {
+    if (id <= 0 || database_.ProfileCount() <= 1) return;
+    std::string name;
+    for (const ProfileInfo& info : accounts_) {
+        if (info.id == id) name = info.name;
+    }
+    if (id == database_.ActiveProfile()) {
+        // Leave the account first: what is on screen belongs to it.
+        for (const ProfileInfo& info : accounts_) {
+            if (info.id != id) {
+                SwitchAccount(info.id);
+                break;
+            }
+        }
+    }
+    if (!database_.DeleteProfile(id)) return;
+    deleteConfirmId_ = 0;
+    RefreshAccounts();
+    char message[128];
+    std::snprintf(message, sizeof(message), Text(T_AccountDeleted), name.c_str());
+    ShowToast(message, 2.5);
 }
 
 void App::Shutdown() {
@@ -264,7 +421,6 @@ void App::Shutdown() {
     RetryPendingAttempts();
     SaveActiveSession();
     database_.SetProfileSetting("subject", static_cast<int>(configuration_.subject));
-    database_.SetProfileSetting("topic", configuration_.topic);
     database_.SetProfileSetting("difficulty", configuration_.difficulty);
     database_.SetProfileSetting("adaptive", configuration_.mode == TrainingMode::Continuous ? 1 : 0);
     database_.SetProfileSetting("digits", configuration_.digits);
@@ -298,24 +454,24 @@ bool App::HandleEvent(const SDL_Event& event) {
         paused_ = false;
         return false;
     }
-    // Popup state comes from the last rendered frame: ImGui is not queried
-    // here, its popup queries read per-frame state and fault between frames.
-    if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && page_ == Page::Practice) {
-        if (popupOpen_) {
-            if (event.key.key == SDLK_ESCAPE) {
-                closePopupRequested_ = true;
-                return true;
-            }
-            return false;
-        }
-        if (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER) {
-            enterRequested_ = true;
-            return true;
-        }
+    if (event.type != SDL_EVENT_KEY_DOWN || event.key.repeat) return false;
+    // These keys never reach ImGui on the practice page: its text field would
+    // drop focus for a frame and lose the first digit of the next answer.
+    if (page_ != Page::Practice) {
+        // Escape goes back to practising from every other page.
         if (event.key.key == SDLK_ESCAPE) {
-            clearRequested_ = true;
+            backRequested_ = true;
             return true;
         }
+        return false;
+    }
+    if (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER) {
+        enterRequested_ = true;
+        return true;
+    }
+    if (event.key.key == SDLK_ESCAPE) {
+        clearRequested_ = true;
+        return true;
     }
     return false;
 }
@@ -351,11 +507,12 @@ void App::Render() {
     frameDelta_ = static_cast<float>(std::clamp(now_ - lastFrame_, 0.0, kMaxFrameDelta));
     lastFrame_ = now_;
     if (ignoreDigitFrames_ > 0) --ignoreDigitFrames_;
+    if (backRequested_) {
+        backRequested_ = false;
+        Navigate(Page::Practice);
+    }
 
-    // Popup state comes from the last frame: IsPopupOpen() is not a safe way
-    // to learn it here, it reads per-frame state and faults between frames.
-    const bool popupOpen = popupOpen_;
-    if (page_ == Page::Practice && !popupOpen && !paused_) questionElapsed_ += frameDelta_;
+    if (page_ == Page::Practice && !paused_) questionElapsed_ += frameDelta_;
     // Text that depends on the language is rebuilt when it changes.
     if (cachedLanguage_ != GetLanguage()) {
         cachedLanguage_ = GetLanguage();
@@ -364,8 +521,16 @@ void App::Render() {
 
     level_ = GetLevelInfo(profile_.totalXp);
     const float target = level_.Fraction();
-    xpFractionShown_ += (target - xpFractionShown_) * (1.0f - std::exp(-frameDelta_ * 9.0f));
-    if (std::fabs(target - xpFractionShown_) < 0.002f) xpFractionShown_ = target;
+    const float flash = static_cast<float>(now_ - levelFlashAt_);
+    if (flash >= 0.0f && flash < kLevelFlashSeconds) {
+        // After a level up the bar stays full and gold for a moment, then
+        // drains to where the new level begins.
+        const float drain = Clamp01((flash - kLevelHoldSeconds) / (kLevelFlashSeconds - kLevelHoldSeconds));
+        xpFractionShown_ = target + (1.0f - target) * (1.0f - EaseInOutCubic(drain));
+    } else {
+        xpFractionShown_ += (target - xpFractionShown_) * (1.0f - std::exp(-frameDelta_ * 9.0f));
+        if (std::fabs(target - xpFractionShown_) < 0.002f) xpFractionShown_ = target;
+    }
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const ImVec2 viewMax(viewport->WorkPos.x + viewport->WorkSize.x,
@@ -405,11 +570,26 @@ void App::Render() {
         RenderFooter(layout);
     } else if (page_ == Page::Statistics) {
         RenderStatistics(layout);
-    } else {
+    } else if (page_ == Page::History) {
         RenderHistory(layout);
+    } else {
+        RenderSettings(layout);
     }
     RenderToast(layout);
     ImGui::End();
+}
+
+// Shortens `text` to fit `maxWidth`, ending with "..." when it had to be cut.
+std::string App::FitText(ImFont* font, float size, const std::string& text, float maxWidth) {
+    if (maxWidth <= 0.0f || TextWidth(font, size, text.c_str()) <= maxWidth) return text;
+    std::string cut = text;
+    while (!cut.empty()) {
+        cut.pop_back();
+        // Never split a UTF-8 sequence: its continuation bytes go as well.
+        while (!cut.empty() && (static_cast<unsigned char>(cut.back()) & 0xC0) == 0x80) cut.pop_back();
+        if (TextWidth(font, size, (cut + "...").c_str()) <= maxWidth) break;
+    }
+    return cut + "...";
 }
 
 void App::RenderHeader(const Layout& layout) {
@@ -425,42 +605,18 @@ void App::RenderHeader(const Layout& layout) {
     draw->AddRectFilled(ImVec2(origin.x, top), ImVec2(origin.x + ImGui::GetWindowWidth(), top + barHeight),
         Rgba(palette_.hairline, 0.8f));
     const float flash = static_cast<float>(now_ - levelFlashAt_);
-    const ImVec4 fill = flash >= 0.0f && flash < 0.9f
-        ? Mix(palette_.gold, palette_.accent, flash / 0.9f) : palette_.accent;
+    const bool flashing = flash >= 0.0f && flash < kLevelFlashSeconds;
+    const ImVec4 fill = flashing ? Mix(palette_.gold, palette_.accent, flash / kLevelFlashSeconds) : palette_.accent;
     draw->AddRectFilled(ImVec2(origin.x, top),
         ImVec2(origin.x + ImGui::GetWindowWidth() * xpFractionShown_, top + barHeight), Rgba(fill));
 
-    // Brand and level.
-    const float headingSize = fonts_.heading->FontSize;
-    const float bodySize = fonts_.body->FontSize;
-    const float brandTop = top + 21.0f * s;
-    draw->AddRectFilled(ImVec2(x, brandTop + 9.0f * s), ImVec2(x + 10.0f * s, brandTop + 19.0f * s),
-        Rgba(palette_.accent), 3.0f * s);
-    DrawText(draw, fonts_.heading, headingSize, ImVec2(x + 20.0f * s, brandTop), Rgba(palette_.ink), "SimpleMath");
-    const float brandRight = x + 20.0f * s + TextWidth(fonts_.heading, headingSize, "SimpleMath");
-
-    char levelText[32];
-    std::snprintf(levelText, sizeof(levelText), "Lv.%d", level.level);
-    const float levelX = brandRight + 26.0f * s;
-    const float levelTop = brandTop + fonts_.heading->Ascent - fonts_.body->Ascent;
-    DrawText(draw, fonts_.body, bodySize, ImVec2(levelX, levelTop), Rgba(palette_.accent), levelText);
-    const float titleX = levelX + TextWidth(fonts_.body, bodySize, levelText) + 10.0f * s;
-    DrawText(draw, fonts_.body, bodySize, ImVec2(titleX, levelTop),
-        Rgba(palette_.inkSoft), EvolutionName(level.level));
-    // The account in use, small and quiet. Drawn with the name font, which
-    // carries every common Chinese character.
-    const std::string& account = database_.ActiveProfileName();
-    if (!account.empty()) {
-        const float nameX = titleX + TextWidth(fonts_.body, bodySize, EvolutionName(level.level)) + 14.0f * s;
-        draw->AddText(fonts_.name, bodySize, ImVec2(nameX, levelTop), Rgba(palette_.muted), account.c_str());
-    }
-
-    // Navigation.
-    // Read every frame: the language can change while the window is open.
+    // Navigation. Read every frame: the language can change while the window is open.
     const char* const labels[4] = {
         Text(T_NavPractice), Text(T_NavStatistics), Text(T_NavHistory), Text(T_NavSettings)
     };
-    const Page pages[3] = { Page::Practice, Page::Statistics, Page::History };
+    const Page pages[4] = { Page::Practice, Page::Statistics, Page::History, Page::Settings };
+    const float headingSize = fonts_.heading->FontSize;
+    const float bodySize = fonts_.body->FontSize;
     const float padding = 14.0f * s;
     const float tabHeight = 34.0f * s;
     const float spacing = 4.0f * s;
@@ -470,12 +626,53 @@ void App::RenderHeader(const Layout& layout) {
         widths[index] = TextWidth(fonts_.body, bodySize, labels[index]) + padding * 2.0f;
         total += widths[index] + (index > 0 ? spacing : 0.0f);
     }
-    float tabX = x + layout.width - total;
+    const float tabLeft = x + layout.width - total;
     const float tabTop = top + 15.0f * s;
-    bool justOpened = false;
+
+    // Brand and level.
+    const float brandTop = top + 21.0f * s;
+    draw->AddRectFilled(ImVec2(x, brandTop + 9.0f * s), ImVec2(x + 10.0f * s, brandTop + 19.0f * s),
+        Rgba(palette_.accent), 3.0f * s);
+    DrawText(draw, fonts_.heading, headingSize, ImVec2(x + 20.0f * s, brandTop), Rgba(palette_.ink), "SimpleMath");
+    const float brandRight = x + 20.0f * s + TextWidth(fonts_.heading, headingSize, "SimpleMath");
+
+    // The level swells in gold for a moment after a level up.
+    char levelText[32];
+    std::snprintf(levelText, sizeof(levelText), "Lv.%d", level.level);
+    const float bump = flashing ? std::sin(3.14159f * std::min(1.0f, flash / 0.5f)) : 0.0f;
+    const float levelSize = bodySize * (1.0f + 0.3f * bump);
+    const float levelX = brandRight + 26.0f * s;
+    const float levelTop = brandTop + fonts_.heading->Ascent - fonts_.body->Ascent;
+    DrawText(draw, fonts_.body, levelSize, ImVec2(levelX, levelTop - (levelSize - bodySize)),
+        Rgba(flashing ? Mix(palette_.gold, palette_.accent, flash / kLevelFlashSeconds) : palette_.accent),
+        levelText);
+    const float titleX = levelX + TextWidth(fonts_.body, levelSize, levelText) + 10.0f * s;
+    DrawText(draw, fonts_.body, bodySize, ImVec2(titleX, levelTop),
+        Rgba(palette_.inkSoft), EvolutionName(level.level));
+
+    // The account in use, small and quiet, and the way to change it. Drawn
+    // with the name font, which carries every common Chinese character.
+    const std::string& account = database_.ActiveProfileName();
+    if (!account.empty()) {
+        const float nameX = titleX + TextWidth(fonts_.body, bodySize, EvolutionName(level.level)) + 14.0f * s;
+        const std::string shown = FitText(fonts_.name, bodySize, account, tabLeft - nameX - 18.0f * s);
+        const float nameWidth = TextWidth(fonts_.name, bodySize, shown.c_str());
+        ImGui::SetCursorScreenPos(ImVec2(nameX - 6.0f * s, levelTop - 3.0f * s));
+        const bool clicked = ImGui::InvisibleButton("##account",
+            ImVec2(nameWidth + 12.0f * s, bodySize * 1.36f + 6.0f * s));
+        accountCenter_ = ImVec2(nameX + nameWidth * 0.5f, levelTop + bodySize * 0.68f);
+        draw->AddText(fonts_.name, bodySize, ImVec2(nameX, levelTop),
+            Rgba(ImGui::IsItemHovered() ? palette_.accent : palette_.muted), shown.c_str());
+        if (clicked) {
+            settingsTab_ = 1;
+            Navigate(Page::Settings);
+        }
+    }
+
+    float tabX = tabLeft;
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(padding, (tabHeight - bodySize) * 0.5f));
     for (int index = 0; index < 4; ++index) {
-        const bool active = index < 3 && page_ == pages[index];
+        const bool active = page_ == pages[index];
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette_.surfaceHover);
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette_.accentSoft);
@@ -484,14 +681,7 @@ void App::RenderHeader(const Layout& layout) {
         const bool clicked = ImGui::Button(labels[index], ImVec2(widths[index], tabHeight));
         navCenter_[index] = ImVec2(tabX + widths[index] * 0.5f, tabTop + tabHeight * 0.5f);
         ImGui::PopStyleColor(4);
-        if (clicked) {
-            if (index < 3) {
-                Navigate(pages[index]);
-            } else if (!popupOpen_) {
-                ImGui::OpenPopup(kSettingsPopup);
-                justOpened = true;
-            }
-        }
+        if (clicked) Navigate(pages[index]);
         if (active) {
             draw->AddRectFilled(ImVec2(tabX + padding, top + 56.0f * s),
                 ImVec2(tabX + widths[index] - padding, top + 58.0f * s), Rgba(palette_.accent), s);
@@ -499,51 +689,121 @@ void App::RenderHeader(const Layout& layout) {
         tabX += widths[index] + spacing;
     }
     ImGui::PopStyleVar();
-
-    // Closing is decided here: Escape, or a click outside the popup (which
-    // includes its own button, so that button toggles). BeginPopup() is the
-    // only source of truth for whether the popup is open.
-    bool closePopup = closePopupRequested_;
-    closePopupRequested_ = false;
-    const ImVec2 mouse = ImGui::GetIO().MousePos;
-    const bool insidePopup = mouse.x >= popupMin_.x && mouse.x <= popupMax_.x
-        && mouse.y >= popupMin_.y && mouse.y <= popupMax_.y;
-    if (popupOpen_ && !justOpened && !insidePopup && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-        closePopup = true;
-    }
-    if (popupOpen_ && closePopup) ImGui::ClosePopupToLevel(0, true);
-
-    // The popup hangs from the right end of the content column.
-    if (popupOpen_) {
-        ImGui::SetNextWindowPos(ImVec2(x + layout.width, tabTop + tabHeight + 8.0f * s),
-            ImGuiCond_Always, ImVec2(1.0f, 0.0f));
-        // Never taller than the window: a long list of topics scrolls instead.
-        const float maxPopupHeight = ImGui::GetWindowHeight() - (tabTop + tabHeight) - 16.0f * s;
-        ImGui::SetNextWindowSizeConstraints(ImVec2(540.0f * s, 0.0f),
-            ImVec2(540.0f * s, std::max(220.0f * s, maxPopupHeight)));
-    }
-    const bool popupNow = ImGui::BeginPopup(kSettingsPopup);
-    if (popupNow) {
-        RenderSettings();
-        const ImVec2 position = ImGui::GetWindowPos();
-        const ImVec2 size = ImGui::GetWindowSize();
-        popupMin_ = position;
-        popupMax_ = ImVec2(position.x + size.x, position.y + size.y);
-        ImGui::EndPopup();
-    }
-    popupOpen_ = popupNow;
 }
 
-void App::RenderSettings() {
-    const float s = uiScale_;
-    const float gap = ImGui::GetStyle().ItemSpacing.x;
-    const float labelWidth = 86.0f * s;
-    const float chipHeight = 34.0f * s;
-    const float chipPadding = 13.0f * s;
-    const float chipsX = ImGui::GetStyle().WindowPadding.x + labelWidth + gap;
-    const float chipsRight = ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x;
+void App::ChipFlow::Begin(const Palette& colors, float leftX, float rightX, float topY, float height, float spacing) {
+    palette = &colors;
+    left = leftX;
+    right = rightX;
+    start = topY;
+    top = topY;
+    x = leftX;
+    chipHeight = height;
+    gap = spacing;
+    rows = 1;
+}
 
-    // Tabs: what to practise, and how the window looks.
+bool App::ChipFlow::Chip(const char* id, const char* label, bool selected, bool locked, const ImVec4* dot) {
+    const Palette& colors = *palette;
+    const float scale = chipHeight / 34.0f;
+    const float size = ImGui::GetFontSize();
+    const float dotSpace = dot != nullptr ? 16.0f * scale : 0.0f;
+    const float width = std::max(TextWidth(ImGui::GetFont(), size, label) + 26.0f * scale, 42.0f * scale) + dotSpace;
+    if (x + width > right && x > left) {
+        x = left;
+        top += chipHeight + gap;
+        ++rows;
+    }
+    ImGui::SetCursorPos(ImVec2(x, top));
+    // Buttons in different groups may share a label ("1" as a level and as a
+    // digit count), so every group has its own identifier scope.
+    ImGui::PushID(id);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, (chipHeight - size) * 0.5f));
+    ImGui::PushStyleColor(ImGuiCol_Button,
+        locked ? WithAlpha(colors.surfaceHover, 0.5f) : (selected ? colors.accent : colors.surfaceHover));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, locked ? WithAlpha(colors.surfaceHover, 0.5f)
+        : (selected ? colors.accent : Mix(colors.surfaceHover, colors.accentSoft, 0.5f)));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+        locked ? WithAlpha(colors.surfaceHover, 0.5f) : (selected ? colors.accent : colors.accentSoft));
+    ImGui::PushStyleColor(ImGuiCol_Text,
+        locked ? colors.faint : (selected ? colors.onAccent : colors.inkSoft));
+    const bool clicked = ImGui::Button(label, ImVec2(width, chipHeight));
+    const ImVec2 boxMin = ImGui::GetItemRectMin();
+    ImGui::PopStyleColor(4);
+    ImGui::PopStyleVar();
+    if (dot != nullptr) {
+        ImGui::GetWindowDrawList()->AddCircleFilled(
+            ImVec2(boxMin.x + 14.0f * scale, boxMin.y + chipHeight * 0.5f), 5.0f * scale, Rgba(*dot));
+    }
+    ImGui::PopID();
+    x += width + gap;
+    return clicked;
+}
+
+void App::Panel::Begin(const char* title, const char* hint) {
+    const float s = app->uiScale_;
+    left = ImGui::GetCursorPosX();
+    top = ImGui::GetCursorPosY();
+    groups = 0;
+    ImGui::SetCursorPos(ImVec2(left + padX, top + padY));
+    ImGui::TextUnformatted(title);
+    if (hint != nullptr) {
+        ImGui::SetCursorPosX(left + padX);
+        WrappedText(hint, left + width - padX);
+    }
+    ImGui::SetCursorPos(ImVec2(left + padX, ImGui::GetCursorPosY() + 8.0f * s));
+}
+
+void App::Panel::Group(const char* label) {
+    const float s = app->uiScale_;
+    if (groups++ > 0) ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 12.0f * s);
+    const float gap = 10.0f * s;
+    flow.Begin(app->palette_, left + padX + labelWidth + gap, left + width - padX, ImGui::GetCursorPosY(),
+        34.0f * s, gap);
+    ImGui::SetCursorPos(ImVec2(left + padX, flow.top + (flow.chipHeight - ImGui::GetTextLineHeight()) * 0.5f));
+    ImGui::TextDisabled("%s", label);
+}
+
+void App::Panel::EndGroup() {
+    ImGui::SetCursorPos(ImVec2(left + padX, flow.Bottom()));
+}
+
+void App::Panel::RowText(const char* text) {
+    ImGui::SetCursorPos(ImVec2(flow.left, flow.top + (flow.chipHeight - ImGui::GetTextLineHeight()) * 0.5f));
+    WrappedText(text, left + width - padX);
+}
+
+void App::Panel::Note(const char* text) {
+    ImGui::SetCursorPos(ImVec2(flow.left, ImGui::GetCursorPosY() + 4.0f * app->uiScale_));
+    WrappedText(text, left + width - padX);
+}
+
+void App::Panel::End() {
+    const float s = app->uiScale_;
+    const ImVec2 origin = ImGui::GetWindowPos();
+    const float bottom = ImGui::GetCursorPosY() + padY;
+    back->AddRectFilled(ImVec2(origin.x + left, origin.y + top),
+        ImVec2(origin.x + left + width, origin.y + bottom), Rgba(app->palette_.surface), 14.0f * s);
+    ImGui::SetCursorPos(ImVec2(left, bottom + 14.0f * s));
+}
+
+void App::RenderSettings(const Layout& layout) {
+    const ImVec2 origin = ImGui::GetWindowPos();
+    const float s = uiScale_;
+    const ImVec2 padding = ImGui::GetStyle().WindowPadding;
+    ImGui::SetCursorScreenPos(ImVec2(origin.x + layout.left - padding.x, origin.y + layout.top - padding.y));
+    // Child windows ignore WindowPadding unless this flag is set; without it
+    // the page text sits flush against the left edge.
+    ImGui::BeginChild("MainContent",
+        ImVec2(layout.width + padding.x * 2.0f, ImGui::GetWindowHeight() - layout.top + padding.y),
+        ImGuiChildFlags_AlwaysUseWindowPadding);
+    const float width = ImGui::GetContentRegionAvail().x;
+
+    ImGui::PushFont(fonts_.heading);
+    ImGui::TextUnformatted(Text(T_SettingsTitle));
+    ImGui::PopFont();
+
+    // Tabs: what to practise, who is using the computer, how the window looks.
     ImDrawList* draw = ImGui::GetWindowDrawList();
     const char* const tabLabels[3] = { Text(T_SettingsPractice), Text(T_SettingsAccount), Text(T_SettingsDisplay) };
     for (int index = 0; index < 3; ++index) {
@@ -564,183 +824,289 @@ void App::RenderSettings() {
                 ImVec2(boxMax.x - 12.0f * s, boxMax.y), Rgba(palette_.accent), s);
         }
     }
-    ImGui::Dummy(ImVec2(0.0f, 10.0f * s));
+    ImGui::Dummy(ImVec2(0.0f, 12.0f * s));
 
-    // Chips flow from left to right and wrap, so every row fits whatever
-    // language it is written in.
-    struct Flow {
-        float start = 0.0f; // top of the first row
-        float top = 0.0f;   // top of the current row
-        float x = 0.0f;
-        int rows = 1;
-    } group;
-    const auto groupBegin = [&](const char* label) {
-        group.start = ImGui::GetCursorPosY();
-        group.top = group.start;
-        group.x = chipsX;
-        group.rows = 1;
-        ImGui::SetCursorPosY(group.start + (chipHeight - ImGui::GetTextLineHeight()) * 0.5f);
-        ImGui::TextDisabled("%s", label);
-    };
-    const auto chip = [&](const char* id, const char* label, bool selected, bool locked = false) {
-        const float width = std::max(
-            TextWidth(ImGui::GetFont(), ImGui::GetFontSize(), label) + chipPadding * 2.0f, 42.0f * s);
-        if (group.x + width > chipsRight && group.x > chipsX) {
-            group.x = chipsX;
-            group.top += chipHeight + gap;
-            ++group.rows;
-        }
-        ImGui::SetCursorPos(ImVec2(group.x, group.top));
-        // Buttons in different groups may share a label ("1" as a level and as
-        // a digit count), so every group has its own identifier scope.
-        ImGui::PushID(id);
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
-            ImVec2(0.0f, (chipHeight - ImGui::GetFontSize()) * 0.5f));
-        ImGui::PushStyleColor(ImGuiCol_Button,
-            locked ? WithAlpha(palette_.surfaceHover, 0.5f) : (selected ? palette_.accent : palette_.surfaceHover));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, locked ? WithAlpha(palette_.surfaceHover, 0.5f)
-            : (selected ? palette_.accent : Mix(palette_.surfaceHover, palette_.accentSoft, 0.5f)));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive,
-            locked ? WithAlpha(palette_.surfaceHover, 0.5f) : (selected ? palette_.accent : palette_.accentSoft));
-        ImGui::PushStyleColor(ImGuiCol_Text,
-            locked ? palette_.faint : (selected ? palette_.onAccent : palette_.inkSoft));
-        const bool clicked = ImGui::Button(label, ImVec2(width, chipHeight));
-        ImGui::PopStyleColor(4);
-        ImGui::PopStyleVar();
-        ImGui::PopID();
-        group.x += width + gap;
-        return clicked;
-    };
-    const auto groupEnd = [&]() {
-        // A hairline gives every group the same breathing room.
-        const ImVec2 origin = ImGui::GetWindowPos();
-        const float bottom = group.start + group.rows * chipHeight + (group.rows - 1) * gap + 9.0f * s;
-        draw->AddLine(ImVec2(origin.x + ImGui::GetStyle().WindowPadding.x, origin.y + bottom),
-            ImVec2(origin.x + chipsRight, origin.y + bottom), Rgba(palette_.hairline), 1.0f);
-        ImGui::SetCursorPosY(bottom + 9.0f * s);
-    };
-
+    Panel panel;
+    panel.app = this;
+    panel.back = ImGui::GetBackgroundDrawList();
+    panel.width = width;
+    panel.padX = 22.0f * s;
+    panel.padY = 18.0f * s;
+    panel.labelWidth = 86.0f * s;
     if (settingsTab_ == 0) {
-        const bool adaptive = configuration_.mode == TrainingMode::Continuous;
-        const bool onLadder = configuration_.digits == 0;
-        groupBegin(Text(T_Level));
-        if (chip("level", Text(T_Smart), adaptive)) SetAdaptive(true);
-        for (int level = 1; level <= kMaxDifficulty; ++level) {
-            char label[8];
-            std::snprintf(label, sizeof(label), "%d", level);
-            if (chip("level", label, onLadder && !adaptive && configuration_.difficulty == level)) {
-                SetDifficulty(level);
-            }
-        }
-        groupEnd();
+        RenderSettingsPractice(panel);
+    } else if (settingsTab_ == 1) {
+        RenderSettingsAccount(panel);
+    } else {
+        RenderSettingsDisplay(panel);
+    }
+    ImGui::EndChild();
+}
 
-        groupBegin(Text(T_Subject));
-        for (int index = 0; index <= kSubjectCount; ++index) {
-            const auto subject = static_cast<Subject>(index);
-            if (chip("subject", SubjectName(subject), configuration_.subject == subject)) {
-                SetSubject(subject, 0);
-            }
+void App::RenderSettingsPractice(Panel& panel) {
+    // What to practise. A change of subject or topic replaces the question on
+    // the practice page at once, so it is never answered in vain.
+    panel.Begin(Text(T_CardWhat), Text(T_CardWhatHint));
+    panel.Group(Text(T_Subject));
+    for (int index = 0; index <= kSubjectCount; ++index) {
+        const auto subject = static_cast<Subject>(index);
+        if (panel.flow.Chip("subject", SubjectName(subject), configuration_.subject == subject)) {
+            SetSubject(subject);
         }
-        groupEnd();
+    }
+    panel.EndGroup();
 
-        // The topics on offer follow the subject: arithmetic operations for
-        // "mixed" and "arithmetic", the subject's own topics otherwise.
-        const bool arithmetic = configuration_.subject == Subject::Mixed
-            || configuration_.subject == Subject::Arithmetic;
-        groupBegin(Text(T_Topic));
-        if (chip("topic", Text(T_AllTopics), configuration_.topic == 0)) {
-            SetSubject(configuration_.subject, 0);
-        }
-        if (arithmetic) {
+    panel.Group(Text(T_Topic));
+    if (configuration_.subject == Subject::Mixed) {
+        panel.RowText(Text(T_MixedTopicsNote));
+    } else {
+        if (panel.flow.Chip("topic", Text(T_AllTopics), configuration_.topics.empty())) SetTopics({});
+        if (configuration_.subject == Subject::Arithmetic) {
             for (int index = 1; index <= kOperationCount; ++index) {
-                if (chip("topic", OperationName(static_cast<Operation>(index)), configuration_.topic == index)) {
-                    SetSubject(configuration_.subject, index);
+                if (panel.flow.Chip("topic", OperationName(static_cast<Operation>(index)),
+                    Contains(configuration_.topics, index))) {
+                    ToggleTopic(index);
                 }
             }
         } else {
             const int first = FirstTopicOf(configuration_.subject);
             for (int index = 0; index < TopicsInSubject(configuration_.subject); ++index) {
                 const TopicInfo& info = Topic(first + index);
-                if (chip("topic", Text(info.title), configuration_.topic == info.id)) {
-                    SetSubject(configuration_.subject, info.id);
+                if (panel.flow.Chip("topic", Text(info.title), Contains(configuration_.topics, info.id))) {
+                    ToggleTopic(info.id);
                 }
             }
         }
-        groupEnd();
-
-        groupBegin(Text(T_Digits));
-        if (chip("digits", Text(T_Auto), onLadder)) SetDigits(0);
-        for (int digits = 1; digits <= kMaxDigits; ++digits) {
-            char label[8];
-            std::snprintf(label, sizeof(label), "%d", digits);
-            if (chip("digits", label, configuration_.digits == digits)) SetDigits(digits);
-        }
-        groupEnd();
-        if (!arithmetic) ImGui::TextDisabled("%s", Text(T_DigitsNote));
-
-        groupBegin(Text(T_Judge));
-        if (chip("judge", Text(T_AutoJudge), autoJudge_)) SetAutoJudge(true);
-        if (chip("judge", Text(T_EnterSubmit), !autoJudge_)) SetAutoJudge(false);
-        groupEnd();
-
-        groupBegin(Text(T_Replay));
-        if (chip("replay", Text(T_On), replayEnabled_)) SetReplay(true);
-        if (chip("replay", Text(T_Off), !replayEnabled_)) SetReplay(false);
-        groupEnd();
-    } else if (settingsTab_ == 1) {
-        // Accounts: a name is all there is to it.
-        ImGui::PushFont(fonts_.name);
-        groupBegin(Text(T_Name));
-        ImGui::SetCursorPos(ImVec2(group.x, group.top));
-        ImGui::SetNextItemWidth(210.0f * s);
-        const bool entered = ImGui::InputText("##accountName", nameBuffer_, sizeof(nameBuffer_),
-            ImGuiInputTextFlags_EnterReturnsTrue);
-        group.x += 210.0f * s + gap;
-        if (chip("account", Text(T_Switch), false) || entered) SwitchAccount(nameBuffer_);
-        groupEnd();
-
-        groupBegin(Text(T_RecentAccounts));
-        for (const ProfileInfo& info : database_.ListProfiles(6)) {
-            const std::string label = info.name + "  Lv." + std::to_string(GetLevelInfo(info.totalXp).level);
-            if (chip("recent", label.c_str(), info.id == database_.ActiveProfile())) {
-                SwitchAccount(info.name);
-            }
-        }
-        groupEnd();
-        ImGui::PopFont();
-        char summary[160];
-        std::snprintf(summary, sizeof(summary), Text(T_AccountSummary), database_.ActiveProfileName().c_str(),
-            GetLevelInfo(profile_.totalXp).level, statistics_.totalAnswered);
-        ImGui::TextDisabled("%s", summary);
-        ImGui::TextDisabled("%s", Text(T_NameHint));
-    } else {
-        groupBegin(Text(T_Language));
-        if (chip("language", Text(T_LanguageChinese), GetLanguage() == Language::Chinese)) {
-            SetLanguage(Language::Chinese);
-        }
-        if (chip("language", Text(T_LanguageEnglish), GetLanguage() == Language::English)) {
-            SetLanguage(Language::English);
-        }
-        groupEnd();
-
-        groupBegin(Text(T_Appearance));
-        if (chip("theme", Text(T_Light), !dark_)) SetDark(false);
-        if (chip("theme", Text(T_Dark), dark_)) SetDark(true);
-        groupEnd();
-
-        // Colours that levels have unlocked: a keepsake, never a lock.
-        groupBegin(Text(T_Accent));
-        for (int index = 0; index < kAccentCount; ++index) {
-            const bool locked = level_.level < AccentUnlockLevel(index);
-            if (chip("accent", Text(static_cast<TextId>(T_ColorIndigo + index)), accent_ == index, locked)) {
-                SetAccent(index);
-            }
-        }
-        groupEnd();
     }
+    panel.EndGroup();
+    panel.End();
 
-    ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
+    // How hard.
+    panel.Begin(Text(T_CardDifficulty));
+    const bool adaptive = configuration_.mode == TrainingMode::Continuous;
+    const bool onLadder = configuration_.digits == 0;
+    panel.Group(Text(T_Level));
+    if (panel.flow.Chip("level", Text(T_Smart), adaptive)) SetAdaptive(true);
+    for (int level = 1; level <= kMaxDifficulty; ++level) {
+        char label[8];
+        std::snprintf(label, sizeof(label), "%d", level);
+        if (panel.flow.Chip("level", label, onLadder && !adaptive && configuration_.difficulty == level)) {
+            SetDifficulty(level);
+        }
+    }
+    panel.EndGroup();
+    panel.Group(Text(T_Digits));
+    if (panel.flow.Chip("digits", Text(T_Auto), onLadder)) SetDigits(0);
+    for (int digits = 1; digits <= kMaxDigits; ++digits) {
+        char label[8];
+        std::snprintf(label, sizeof(label), "%d", digits);
+        if (panel.flow.Chip("digits", label, configuration_.digits == digits)) SetDigits(digits);
+    }
+    panel.EndGroup();
+    if (configuration_.subject != Subject::Arithmetic) panel.Note(Text(T_DigitsNote));
+    panel.End();
+
+    // How an answer is judged.
+    panel.Begin(Text(T_CardAnswering));
+    panel.Group(Text(T_Judge));
+    if (panel.flow.Chip("judge", Text(T_AutoJudge), autoJudge_)) SetAutoJudge(true);
+    if (panel.flow.Chip("judge", Text(T_EnterSubmit), !autoJudge_)) SetAutoJudge(false);
+    panel.EndGroup();
+    panel.Group(Text(T_Replay));
+    if (panel.flow.Chip("replay", Text(T_On), replayEnabled_)) SetReplay(true);
+    if (panel.flow.Chip("replay", Text(T_Off), !replayEnabled_)) SetReplay(false);
+    panel.EndGroup();
+    panel.Note(Text(T_ReplayHint));
+    panel.End();
+
     ImGui::TextDisabled("%s", Text(T_AppliesNext));
+}
+
+void App::RenderSettingsAccount(Panel& panel) {
+    const float s = uiScale_;
+    const float bodySize = fonts_.body->FontSize;
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const auto center = [] {
+        const ImVec2 boxMin = ImGui::GetItemRectMin();
+        const ImVec2 boxMax = ImGui::GetItemRectMax();
+        return ImVec2((boxMin.x + boxMax.x) * 0.5f, (boxMin.y + boxMax.y) * 0.5f);
+    };
+    deleteCenters_.clear();
+
+    panel.Begin(Text(T_CurrentAccount));
+    if (renaming_) {
+        if (focusName_) {
+            ImGui::SetKeyboardFocusHere();
+            focusName_ = false;
+        }
+        ImGui::PushFont(fonts_.name);
+        ImGui::SetNextItemWidth(240.0f * s);
+        const bool entered = ImGui::InputText("##rename", nameBuffer_, sizeof(nameBuffer_),
+            ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SameLine();
+        if (ImGui::Button(Text(T_Save)) || entered) RenameActiveAccount(nameBuffer_);
+        ImGui::SameLine();
+        if (ImGui::Button(Text(T_Cancel))) {
+            renaming_ = false;
+            renameMessage_.clear();
+        }
+        ImGui::PopFont();
+    } else {
+        const std::string& name = database_.ActiveProfileName();
+        const ImVec2 position = ImGui::GetCursorScreenPos();
+        draw->AddText(fonts_.name, bodySize, position, Rgba(palette_.ink), name.c_str());
+        ImGui::Dummy(ImVec2(TextWidth(fonts_.name, bodySize, name.c_str()), bodySize * 1.36f));
+        ImGui::SameLine();
+        if (ImGui::Button(Text(T_Rename))) {
+            std::snprintf(nameBuffer_, sizeof(nameBuffer_), "%s", name.c_str());
+            renaming_ = true;
+            focusName_ = true;
+            renameMessage_.clear();
+        }
+        renameCenter_ = center();
+    }
+    // Every line starts at the card's inner edge, wherever the row above ended.
+    const auto line = [&](const char* text) {
+        ImGui::SetCursorPosX(panel.left + panel.padX);
+        ImGui::TextDisabled("%s", text);
+    };
+    const auto message = [&]() {
+        if (renameMessage_.empty()) return;
+        ImGui::SetCursorPosX(panel.left + panel.padX);
+        ImGui::TextColored(palette_.wrong, "%s", renameMessage_.c_str());
+    };
+    message();
+    // The live count of the account in use, the same one its row shows.
+    int answered = 0;
+    for (const ProfileInfo& info : accounts_) {
+        if (info.id == database_.ActiveProfile()) answered = info.answered;
+    }
+    char text[160];
+    std::snprintf(text, sizeof(text), Text(T_AccountStats), level_.level, answered,
+        profile_.totalXp, profile_.bestStreak);
+    line(text);
+    // The next keepsake, so there is always something to look forward to.
+    const int nextTitle = NextTitleLevel(level_.level);
+    int nextAccent = -1;
+    for (int index = 0; index < kAccentCount; ++index) {
+        if (AccentUnlockLevel(index) > level_.level) {
+            nextAccent = index;
+            break;
+        }
+    }
+    if (nextTitle > 0) {
+        std::snprintf(text, sizeof(text), Text(T_NextTitle), nextTitle, EvolutionName(nextTitle),
+            nextTitle - level_.level);
+        line(text);
+    }
+    if (nextAccent >= 0) {
+        std::snprintf(text, sizeof(text), Text(T_NextAccent), AccentUnlockLevel(nextAccent),
+            Text(static_cast<TextId>(T_ColorIndigo + nextAccent)));
+        line(text);
+    }
+    if (nextTitle <= 0 && nextAccent < 0) line(Text(T_AllRewards));
+    panel.End();
+
+    // A copy: switching or removing an account replaces the list while it is
+    // being drawn.
+    const std::vector<ProfileInfo> list = accounts_;
+    const float rowHeight = 42.0f * s;
+    const float deleteWidth = 96.0f * s;
+    const bool removable = list.size() > 1;
+    panel.Begin(Text(T_SwitchAccounts), Text(T_AccountHint));
+    for (const ProfileInfo& info : list) {
+        const bool active = info.id == database_.ActiveProfile();
+        ImGui::PushID(static_cast<int>(info.id));
+        ImGui::PushStyleColor(ImGuiCol_Button, active ? palette_.accentSoft : ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, active ? palette_.accentSoft : palette_.surfaceHover);
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette_.accentSoft);
+        const float rowWidth = panel.width - panel.padX * 2.0f - (removable ? deleteWidth + 8.0f * s : 0.0f);
+        const bool clicked = ImGui::Button("##account", ImVec2(rowWidth, rowHeight));
+        const ImVec2 boxMin = ImGui::GetItemRectMin();
+        const ImVec2 boxMax = ImGui::GetItemRectMax();
+        ImGui::PopStyleColor(3);
+        const float textTop = boxMin.y + (rowHeight - bodySize * 1.36f) * 0.5f;
+        char stats[96];
+        std::snprintf(stats, sizeof(stats), Text(T_AccountRow), GetLevelInfo(info.totalXp).level, info.answered);
+        const float statsWidth = TextWidth(fonts_.body, bodySize, stats);
+        const std::string shown = FitText(fonts_.name, bodySize, info.name, rowWidth - statsWidth - 36.0f * s);
+        draw->AddText(fonts_.name, bodySize, ImVec2(boxMin.x + 14.0f * s, textTop),
+            Rgba(active ? palette_.accent : palette_.ink), shown.c_str());
+        DrawRight(draw, fonts_.body, bodySize, boxMax.x - 14.0f * s, textTop, Rgba(palette_.muted), stats);
+        if (clicked) SwitchAccount(info.id);
+        if (removable) {
+            ImGui::SameLine(0.0f, 8.0f * s);
+            const bool confirming = deleteConfirmId_ == info.id && now_ < deleteConfirmUntil_;
+            ImGui::PushStyleColor(ImGuiCol_Text, confirming ? palette_.wrong : palette_.muted);
+            if (ImGui::Button(confirming ? Text(T_ConfirmDelete) : Text(T_Delete), ImVec2(deleteWidth, rowHeight))) {
+                if (confirming) {
+                    DeleteAccount(info.id);
+                } else {
+                    deleteConfirmId_ = info.id;
+                    deleteConfirmUntil_ = now_ + 3.0;
+                }
+            }
+            deleteCenters_.emplace_back(info.id, center());
+            ImGui::PopStyleColor();
+        }
+        ImGui::PopID();
+    }
+    // A new account is one more name on the list.
+    ImGui::SetCursorPos(ImVec2(panel.left + panel.padX, ImGui::GetCursorPosY() + 8.0f * s));
+    // Enter closes the field; a refused name goes straight back to it, so it
+    // can be corrected without reaching for the mouse.
+    if (focusNewAccount_) {
+        ImGui::SetKeyboardFocusHere();
+        focusNewAccount_ = false;
+    }
+    ImGui::PushFont(fonts_.name);
+    ImGui::SetNextItemWidth(240.0f * s);
+    const bool entered = ImGui::InputTextWithHint("##newAccount", Text(T_NewAccountHint), newAccountBuffer_,
+        sizeof(newAccountBuffer_), ImGuiInputTextFlags_EnterReturnsTrue);
+    newAccountCenter_ = center();
+    ImGui::SameLine();
+    if (ImGui::Button(Text(T_Create)) || entered) CreateAccount(newAccountBuffer_);
+    ImGui::PopFont();
+    if (!newAccountMessage_.empty()) {
+        ImGui::SetCursorPosX(panel.left + panel.padX);
+        ImGui::TextColored(palette_.wrong, "%s", newAccountMessage_.c_str());
+    }
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 4.0f * s);
+    panel.End();
+}
+
+void App::RenderSettingsDisplay(Panel& panel) {
+    panel.Begin(Text(T_CardDisplay));
+    panel.Group(Text(T_Language));
+    if (panel.flow.Chip("language", Text(T_LanguageChinese), GetLanguage() == Language::Chinese)) {
+        SetLanguage(Language::Chinese);
+    }
+    if (panel.flow.Chip("language", Text(T_LanguageEnglish), GetLanguage() == Language::English)) {
+        SetLanguage(Language::English);
+    }
+    panel.EndGroup();
+    panel.Group(Text(T_Appearance));
+    if (panel.flow.Chip("theme", Text(T_Light), !dark_)) SetDark(false);
+    if (panel.flow.Chip("theme", Text(T_Dark), dark_)) SetDark(true);
+    panel.EndGroup();
+    // Colours that levels have unlocked: a keepsake, never a lock.
+    panel.Group(Text(T_Accent));
+    for (int index = 0; index < kAccentCount; ++index) {
+        const int unlock = AccentUnlockLevel(index);
+        const bool locked = level_.level < unlock;
+        const char* name = Text(static_cast<TextId>(T_ColorIndigo + index));
+        char label[64];
+        if (locked) {
+            std::snprintf(label, sizeof(label), "%s  Lv.%d", name, unlock);
+        } else {
+            std::snprintf(label, sizeof(label), "%s", name);
+        }
+        const ImVec4 dot = AccentColor(index, dark_);
+        if (panel.flow.Chip("accent", label, accent_ == index, locked, &dot)) SetAccent(index);
+    }
+    panel.EndGroup();
+    panel.Note(Text(T_AccentHint));
+    panel.End();
 }
 
 void App::RenderPractice(const Layout& layout) {
@@ -788,7 +1154,7 @@ void App::RenderPractice(const Layout& layout) {
             ImGui::PushStyleColor(ImGuiCol_Text, selected ? palette_.accent : palette_.muted);
             ImGui::SetCursorScreenPos(ImVec2(x, barTop));
             if (ImGui::Button(SubjectName(subject), ImVec2(widths[index], barHeight))) {
-                SetSubject(subject, 0);
+                SetSubject(subject);
             }
             ImGui::PopStyleColor(4);
             ImGui::PopID();
@@ -844,9 +1210,9 @@ void App::RenderPractice(const Layout& layout) {
     slotMax_ = slotMax;
     heroSize_ = size;
 
-    // The next question appears a moment after the old one starts to leave,
-    // so the two never sit on top of each other.
-    const float enter = EaseOutCubic(static_cast<float>(now_ - questionShownAt_ - 0.06) / 0.22f);
+    // The next question appears once the answered one has almost left, so the
+    // two never sit on top of each other.
+    const float enter = EaseOutCubic(static_cast<float>(now_ - questionShownAt_ - kEnterDelay) / kEnterSeconds);
     const float shakeT = static_cast<float>(now_ - shakeAt_);
     float shake = 0.0f;
     if (shakeT >= 0.0f && shakeT < kWrongHoldSeconds) {
@@ -855,14 +1221,14 @@ void App::RenderPractice(const Layout& layout) {
     }
     const float lift = (1.0f - enter) * 14.0f * s;
 
-    // The answered question, with its answer, leaves upwards while the next fades in.
+    // The answered question, with its answer, leaves upwards.
     const float swapT = static_cast<float>(now_ - swapAt_);
-    if (swapT >= 0.0f && swapT < 0.11f && !swapExpression_.empty()) {
+    if (swapT >= 0.0f && swapT < kSwapOutSeconds && !swapExpression_.empty()) {
         const std::string line = swapExpression_ + " = " + swapAnswer_;
         const float lineWidth = TextWidth(fonts_.hero, size, line.c_str());
-        const float rise = EaseOutCubic(swapT / 0.11f) * 30.0f * s;
+        const float rise = EaseOutCubic(swapT / kSwapOutSeconds) * 34.0f * s;
         draw->AddText(fonts_.hero, size, ImVec2(centerX - lineWidth * 0.5f, heroTop - rise),
-            Rgba(palette_.correct, 1.0f - swapT / 0.11f), line.c_str());
+            Rgba(palette_.correct, 1.0f - swapT / kSwapOutSeconds), line.c_str());
     }
 
     draw->AddText(fonts_.hero, size, ImVec2(heroLeft, heroTop + lift), Rgba(palette_.ink, enter),
@@ -901,7 +1267,7 @@ void App::RenderPractice(const Layout& layout) {
     ImGui::PopFont();
     // Focus is taken back only when nothing else is being pressed: activating
     // the field while a button is held down would cancel that button's click.
-    if (!active && !popupOpen_ && ImGui::GetActiveID() == 0 && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+    if (!active && ImGui::GetActiveID() == 0 && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
         focusAnswer_ = true;
     }
 
@@ -943,12 +1309,18 @@ void App::RenderPractice(const Layout& layout) {
     DrawCentered(draw, fonts_.body, bodySize, centerX, contextTop, Rgba(palette_.inkSoft, enter),
         cachedContext_.c_str());
 
-    // Text effects: praise above, feedback below, level up at the top. They
-    // step aside while the settings popup is open.
-    if (!popupOpen_) {
-        praise_.Draw(draw, now_, centerX, contextTop - 30.0f * s - fonts_.heading->FontSize * 0.62f);
-        banner_.Draw(draw, now_, centerX, origin.y + layout.top + 30.0f * s);
-        bannerSub_.Draw(draw, now_, centerX, origin.y + layout.top + 60.0f * s);
+    // Text effects. Praise sits right above the context line, feedback below
+    // the answer box. A level up is the bigger news: it takes the place of
+    // the praise for a moment, with a second line saying what the level
+    // brought. The stack never climbs into the subject bar.
+    const float headingSize = fonts_.heading->FontSize;
+    if (banner_.Visible(now_)) {
+        const float stageTop = origin.y + layout.top;
+        const float bannerY = std::max(contextTop - 58.0f * s - headingSize * 0.62f, stageTop + 20.0f * s);
+        banner_.Draw(draw, now_, centerX, bannerY);
+        bannerSub_.Draw(draw, now_, centerX, std::max(bannerY + 34.0f * s, bannerY + 30.0f * s));
+    } else {
+        praise_.Draw(draw, now_, centerX, contextTop - 26.0f * s - headingSize * 0.62f);
     }
 
     const float feedbackY = slotMax.y + 34.0f * s;
@@ -1119,9 +1491,11 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
         pendingAttempts_.push_back(attempt);
         profile_.totalXp = std::max(0, profile_.totalXp + lastResult_.xpDelta);
         profile_.bestStreak = std::max(profile_.bestStreak, session_.streak());
-        ShowToast(Text(T_SaveFailed), 6.0);
+        ShowToast(Text(T_SaveFailed), 6.0, true);
     }
     const int levelAfter = GetLevelInfo(profile_.totalXp).level;
+    // The rest of this frame (the header, the footer) must show the new level.
+    level_ = GetLevelInfo(profile_.totalXp);
 
     questionElapsed_ = 0.0;
     lastInputAt_ = now_;
@@ -1149,7 +1523,9 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
         char number[32];
         std::snprintf(number, sizeof(number), "+%d", lastResult_.xpGained);
         std::vector<FxSegment> line;
-        line.push_back({ number, fonts_.display, displaySize, palette_.correct });
+        // A retry earns half as much: it is shown quietly, not as a win.
+        line.push_back({ number, fonts_.display, displaySize,
+            attempt.firstTry ? palette_.correct : palette_.muted });
         if (attempt.firstTry) {
             char seconds[48];
             std::snprintf(seconds, sizeof(seconds), Text(T_FeedbackSeconds), elapsed);
@@ -1189,14 +1565,44 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
             char levelText[32];
             std::snprintf(levelText, sizeof(levelText), "Lv.%d", levelAfter);
             const bool milestone = levelAfter % 5 == 0;
+            const float hold = milestone ? 2.8f : 1.8f;
             banner_.Show({ { Text(T_LevelUp), fonts_.body, bodySize, palette_.gold },
                 { u8"  ", fonts_.body, bodySize, palette_.gold },
-                { levelText, fonts_.display, displaySize, palette_.gold },
-                { u8"  ", fonts_.heading, headingSize, palette_.ink },
-                { EvolutionName(levelAfter), fonts_.heading, headingSize, palette_.ink } },
-                now_, 0.2f, milestone ? 2.8f : 1.8f, 0.4f, 10.0f * s, 0.045f, milestone);
+                { levelText, fonts_.display, displaySize, palette_.gold } },
+                now_, 0.2f, hold, 0.4f, 10.0f * s, 0.045f, milestone);
+            // The second line says what the level brought and what comes next,
+            // so there is always something to look forward to.
+            std::vector<FxSegment> sub;
+            const bool newTitle = EvolutionName(levelAfter) != EvolutionName(levelBefore);
+            const int accent = AccentUnlockedAt(levelAfter);
+            const int nextTitle = NextTitleLevel(levelAfter);
+            if (newTitle) {
+                sub.push_back({ Text(T_NewTitle), fonts_.body, bodySize, palette_.gold });
+                sub.push_back({ u8"  ", fonts_.body, bodySize, palette_.gold });
+                sub.push_back({ EvolutionName(levelAfter), fonts_.heading, headingSize, palette_.ink });
+            } else if (accent >= 0) {
+                sub.push_back({ Text(T_AccentUnlocked), fonts_.body, bodySize, palette_.muted });
+                sub.push_back({ u8"  ", fonts_.body, bodySize, palette_.muted });
+                sub.push_back({ Text(static_cast<TextId>(T_ColorIndigo + accent)), fonts_.heading,
+                    headingSize, palette_.ink });
+            } else if (nextTitle > 0) {
+                char next[48];
+                std::snprintf(next, sizeof(next), Text(T_NextStop), nextTitle);
+                sub.push_back({ next, fonts_.body, bodySize, palette_.muted });
+                sub.push_back({ u8"  ", fonts_.body, bodySize, palette_.muted });
+                sub.push_back({ EvolutionName(nextTitle), fonts_.heading, headingSize, palette_.inkSoft });
+            }
+            if (sub.empty()) {
+                bannerSub_.Clear();
+            } else {
+                bannerSub_.Show(std::move(sub), now_ + 0.15, 0.2f, hold - 0.15f, 0.4f, 8.0f * s, 0.03f, false);
+            }
+            // The bigger news takes the place of the praise for a moment.
+            praise_.Clear();
             levelFlashAt_ = now_;
-            xpFractionShown_ = GetLevelInfo(profile_.totalXp).Fraction();
+            // The bar starts full and gold, then drains to where the new level
+            // begins.
+            xpFractionShown_ = 1.0f;
         }
     } else {
         // Keep the wrong answer on screen while it shakes, then clear it if
@@ -1252,21 +1658,71 @@ void App::Navigate(Page page) {
         focusAnswer_ = true;
     } else if (page == Page::Statistics) {
         RefreshStatistics();
-    } else {
+    } else if (page == Page::History) {
         RefreshHistory();
+    } else {
+        RefreshAccounts();
+    }
+    if (page != Page::Settings) {
+        // Half-finished account edits do not wait on the page.
+        renaming_ = false;
+        deleteConfirmId_ = 0;
+        renameMessage_.clear();
+        newAccountMessage_.clear();
     }
 }
 
-void App::SetSubject(Subject subject, int topic) {
+// What is practised: a subject with whatever topics it had chosen. The
+// question on the practice page is replaced at once, so a change is seen
+// without answering a question that is no longer wanted.
+void App::SetSubject(Subject subject) {
+    if (subject == configuration_.subject) return;
     configuration_.subject = subject;
-    configuration_.topic = topic;
-    session_.SetSubject(subject, topic);
+    configuration_.topics = LoadTopics(subject);
     database_.SetProfileSetting("subject", static_cast<int>(subject));
-    database_.SetProfileSetting("topic", topic);
+    ApplyTopicChange();
+}
+
+void App::SetTopics(std::vector<int> topics) {
+    if (configuration_.subject == Subject::Mixed) return;
+    configuration_.topics = std::move(topics);
+    SaveTopics();
+    ApplyTopicChange();
+}
+
+void App::ToggleTopic(int topic) {
+    if (configuration_.subject == Subject::Mixed) return;
+    std::vector<int>& topics = configuration_.topics;
+    const auto found = std::find(topics.begin(), topics.end(), topic);
+    if (found != topics.end()) {
+        topics.erase(found);
+    } else {
+        topics.push_back(topic);
+        // Everything chosen is the same as "all".
+        if (static_cast<int>(topics.size()) >= TopicChoiceCount(configuration_.subject)) topics.clear();
+    }
+    SaveTopics();
+    ApplyTopicChange();
+}
+
+void App::ApplyTopicChange() {
+    session_.SetTopics(configuration_.subject, configuration_.topics);
+    session_.Skip();
+    questionElapsed_ = 0.0;
+    questionShownAt_ = now_;
+    questionCacheValid_ = false;
+    wrongHeld_ = false;
+    swapExpression_.clear();
+    ClearAnswer();
+    focusAnswer_ = true;
 }
 
 void App::SetOperation(Operation operation) {
-    SetSubject(Subject::Arithmetic, static_cast<int>(operation));
+    if (operation == Operation::Mixed) {
+        SetTopics({});
+    } else {
+        SetTopics({ static_cast<int>(operation) });
+    }
 }
 
 void App::SaveSkills() {
@@ -1275,29 +1731,6 @@ void App::SaveSkills() {
         database_.SetProfileSetting("skill." + std::to_string(index),
             static_cast<int>(std::lround(session_.Skill(subject) * 100.0)));
     }
-}
-
-// Starts a fresh session with what the player had chosen; used when the
-// account changes.
-void App::RestartSession() {
-    std::array<double, kSubjectCount + 1> skills{};
-    for (int index = 1; index <= kSubjectCount; ++index) {
-        skills[index] = session_.Skill(static_cast<Subject>(index));
-    }
-    SaveActiveSession();
-    session_.Start(configuration_);
-    for (int index = 1; index <= kSubjectCount; ++index) {
-        session_.SetSkill(static_cast<Subject>(index), skills[index]);
-    }
-    session_.EnableReplay(replayEnabled_);
-    if (replayEnabled_) session_.SeedReplay(database_.LoadReviewQuestions(10));
-    wrongHeld_ = false;
-    ClearAnswer();
-    savedAttempts_ = 0;
-    sessionStartedAt_ = now_;
-    questionElapsed_ = 0.0;
-    questionShownAt_ = now_;
-    questionCacheValid_ = false;
 }
 
 void App::SetReplay(bool enabled) {
@@ -1355,7 +1788,8 @@ void App::ApplyPalette() {
     ApplyTheme(palette_, uiScale_);
 }
 
-// The colour is a keepsake of the level it unlocks at; it never gates content.
+// The colour is a keepsake of the level it unlocks at, kept by the account
+// that earned it; it never gates content.
 void App::SetAccent(int index) {
     index = std::clamp(index, 0, kAccentCount - 1);
     if (level_.level < AccentUnlockLevel(index)) {
@@ -1366,7 +1800,7 @@ void App::SetAccent(int index) {
     }
     accent_ = index;
     ApplyPalette();
-    database_.SetSetting("accent", accent_);
+    database_.SetProfileSetting("accent", accent_);
 }
 
 void App::SetLanguage(Language language) {
@@ -1381,8 +1815,9 @@ void App::SetLanguage(Language language) {
     toast_.clear();
 }
 
-void App::ShowToast(const std::string& message, double seconds) {
+void App::ShowToast(const std::string& message, double seconds, bool error) {
     toast_ = message;
+    toastError_ = error;
     toastUntil_ = now_ + seconds;
 }
 
@@ -1392,12 +1827,19 @@ void App::RenderToast(const Layout& layout) {
     const ImVec2 origin = ImGui::GetWindowPos();
     const float s = uiScale_;
     const float size = fonts_.body->FontSize;
-    const float boxWidth = TextWidth(fonts_.body, size, toast_.c_str()) + 36.0f * s;
+    const float boxWidth = TextWidth(fonts_.name, size, toast_.c_str()) + 36.0f * s;
     const float boxHeight = size * 1.36f + 18.0f * s;
     const float x = origin.x + layout.left + layout.width * 0.5f - boxWidth * 0.5f;
-    const float y = origin.y + layout.bottom - boxHeight - 12.0f * s;
-    draw->AddRectFilled(ImVec2(x, y), ImVec2(x + boxWidth, y + boxHeight), Rgba(palette_.wrong), boxHeight * 0.5f);
-    DrawText(draw, fonts_.body, size, ImVec2(x + 18.0f * s, y + 9.0f * s), Rgba(palette_.onAccent), toast_.c_str());
+    // Under the question while practising, just below the header elsewhere:
+    // there it would cover what the page is showing.
+    const float y = page_ == Page::Practice
+        ? origin.y + layout.bottom - boxHeight - 12.0f * s
+        : origin.y + kHeaderHeight * s + 6.0f * s;
+    // Red is kept for what went wrong; everything else is a quiet note.
+    draw->AddRectFilled(ImVec2(x, y), ImVec2(x + boxWidth, y + boxHeight),
+        Rgba(toastError_ ? palette_.wrong : palette_.ink), boxHeight * 0.5f);
+    // The name font: a note often carries an account name.
+    DrawText(draw, fonts_.name, size, ImVec2(x + 18.0f * s, y + 9.0f * s), Rgba(palette_.onAccent), toast_.c_str());
 }
 
 // "动能", "加法", or "物理 · 动能" for a topic of another subject.
@@ -1578,18 +2020,41 @@ void App::RenderStatistics(const Layout& layout) {
     ImGui::PopStyleVar();
     ImGui::PopStyleColor();
 
-    // Speed by subject, topic and difficulty.
+    // Speed by subject, topic and difficulty. Years of practice fill this
+    // table with hundreds of rows, so it can be narrowed to one subject and
+    // is ordered by how much was practised.
     ImGui::Dummy(ImVec2(0.0f, 14.0f * s));
     ImGui::TextUnformatted(Text(T_SkillTitle));
     ImGui::TextDisabled("%s", Text(T_SkillNote));
     if (statistics_.topics.empty()) {
         ImGui::TextDisabled("%s", Text(T_SkillEmpty));
     } else {
-        double slowest = 0.1;
-        for (const TopicStat& stat : statistics_.topics) {
-            if (stat.recentSamples > 0) slowest = std::max(slowest, stat.recentMedianSeconds);
+        ChipFlow flow;
+        flow.Begin(palette_, ImGui::GetCursorPosX(), ImGui::GetCursorPosX() + width,
+            ImGui::GetCursorPosY() + 4.0f * s, 30.0f * s, 8.0f * s);
+        if (flow.Chip("subject", Text(T_AllTopics), statsSubject_ == 0)) statsSubject_ = 0;
+        for (int index = 1; index <= kSubjectCount; ++index) {
+            if (flow.Chip("subject", SubjectName(static_cast<Subject>(index)), statsSubject_ == index)) {
+                statsSubject_ = index;
+            }
         }
-        if (ImGui::BeginTable("Skills", 7, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
+        ImGui::SetCursorPosY(flow.Bottom() + 8.0f * s);
+
+        std::vector<const TopicStat*> rows;
+        for (const TopicStat& stat : statistics_.topics) {
+            if (statsSubject_ == 0 || static_cast<int>(stat.subject) == statsSubject_) rows.push_back(&stat);
+        }
+        std::stable_sort(rows.begin(), rows.end(), [](const TopicStat* first, const TopicStat* second) {
+            return first->answered > second->answered;
+        });
+        if (rows.empty()) {
+            ImGui::TextDisabled("%s", Text(T_SkillEmpty));
+        }
+        double slowest = 0.1;
+        for (const TopicStat* stat : rows) {
+            if (stat->recentSamples > 0) slowest = std::max(slowest, stat->recentMedianSeconds);
+        }
+        if (!rows.empty() && ImGui::BeginTable("Skills", 7, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
             ImGui::TableSetupColumn(Text(T_Topic));
             ImGui::TableSetupColumn(Text(T_Level));
             ImGui::TableSetupColumn(Text(T_StatCount));
@@ -1598,7 +2063,8 @@ void App::RenderStatistics(const Layout& layout) {
             ImGui::TableSetupColumn(Text(T_RecentMedian));
             ImGui::TableSetupColumn(Text(T_Trend));
             ImGui::TableHeadersRow();
-            for (const TopicStat& stat : statistics_.topics) {
+            for (const TopicStat* row : rows) {
+                const TopicStat& stat = *row;
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn(); ImGui::TextUnformatted(TopicLabel(stat.subject, stat.topic).c_str());
                 ImGui::TableNextColumn(); ImGui::Text("%d", stat.difficulty);
@@ -1675,15 +2141,16 @@ void App::RenderHistory(const Layout& layout) {
     ImGui::PopFont();
     ImGui::TextDisabled("%s", Text(T_HistoryNote));
 
-    // Filters: subject, a topic of that subject, result and time range.
+    // Filters: subject, a topic of that subject, result and time range. Each
+    // one says what it filters when nothing is filtered.
     std::vector<const char*> subjects;
-    subjects.push_back(Text(T_AllTopics));
+    subjects.push_back(Text(T_AllSubjects));
     for (int index = 1; index <= kSubjectCount; ++index) {
         subjects.push_back(SubjectName(static_cast<Subject>(index)));
     }
     std::vector<const char*> topics;
     std::vector<int> topicIds;
-    topics.push_back(Text(T_AllTopics));
+    topics.push_back(Text(T_AllTopicList));
     topicIds.push_back(0);
     if (historySubject_ <= 1) {
         for (int index = 1; index <= kOperationCount; ++index) {
@@ -1732,7 +2199,7 @@ void App::RenderHistory(const Layout& layout) {
     }
     ImGui::TextDisabled(Text(T_HistoryCount), visible);
 
-    const float tableHeight = std::max(220.0f * s, ImGui::GetContentRegionAvail().y * 0.55f);
+    const float tableHeight = std::max(220.0f * s, ImGui::GetContentRegionAvail().y * 0.7f);
     if (ImGui::BeginTable("Attempts", 8, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg
         | ImGuiTableFlags_ScrollY, ImVec2(width, tableHeight))) {
         ImGui::TableSetupColumn(Text(T_Time));
@@ -1788,5 +2255,16 @@ void App::RenderHistory(const Layout& layout) {
     }
     ImGui::EndChild();
 }
+
+#ifdef SMM_UI_TEST
+void App::TestDeleteAccount(const std::string& name) {
+    for (const ProfileInfo& info : database_.ListProfiles()) {
+        if (info.name == name) {
+            DeleteAccount(info.id);
+            return;
+        }
+    }
+}
+#endif
 
 } // namespace smm
