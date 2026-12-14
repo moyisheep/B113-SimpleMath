@@ -112,6 +112,8 @@ private:
     static int InputCallback(ImGuiInputTextCallbackData* data);
     int FilterInput(ImGuiInputTextCallbackData* data);
 
+    // Confetti from both ends of a line of text.
+    void Celebrate(const ImVec2& anchor, int count, float speed, float seconds, unsigned int seed);
     void RenderHeader(const Layout& layout);
     void RenderPractice(const Layout& layout);
     // The training settings, beside the question: no page change needed.
@@ -266,6 +268,11 @@ private:
     FxLine praise_;
     FxLine banner_;
     FxLine bannerSub_;
+    FxBurst burst_;
+    // Where the level-up line and the praise line were last laid out, so a
+    // burst can start from them.
+    ImVec2 bannerAnchor_{0.0f, 0.0f};
+    ImVec2 praiseAnchor_{0.0f, 0.0f};
     AnswerResult lastResult_;
 
     int historySubject_ = 0;
@@ -351,6 +358,7 @@ public:
     bool TestFeedbackVisible() const { return feedback_.Visible(now_); }
     bool TestPraiseVisible() const { return praise_.Visible(now_); }
     bool TestBannerVisible() const { return banner_.Visible(now_); }
+    bool TestBurstVisible() const { return burst_.Visible(now_); }
     float TestScale() const { return uiScale_; }
     void TestSetSubject(Subject subject, int topic) {
         SetSubjectMask(subject == Subject::Mixed ? 0 : 1 << static_cast<int>(subject));

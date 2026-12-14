@@ -768,11 +768,11 @@ SessionSummary TrainingSession::Summary(double durationSeconds) const {
 
 int XpForLevel(int level) {
     level = std::max(1, std::min(999, level));
-    // Gentle at first: 60 for the second level, about 8700 for the twentieth,
-    // about 205000 for the hundredth. From level 150 on every level costs the
+    // Gentle at first: 100 for the second level, about 8700 for the twentieth,
+    // about 112000 for the seventy-fourth. From there on every level costs the
     // same, so the pace never slows down however long the app is used.
-    constexpr int kSteadyFrom = 150;
-    constexpr int kSteadyCost = 6000;
+    constexpr int kSteadyFrom = 74;
+    constexpr int kSteadyCost = 3000;
     const int ramped = 20 * (level - 1) * level + 60 * (level - 1);
     if (level <= kSteadyFrom) return ramped;
     const int atSteady = 20 * (kSteadyFrom - 1) * kSteadyFrom + 60 * (kSteadyFrom - 1);
@@ -827,16 +827,6 @@ int DifficultyForDigits(int digits) {
     return level[ClampDigits(digits)];
 }
 
-const char* RankName(int level) {
-    if (level >= 75) return Text(T_RankGrandmaster);
-    if (level >= 50) return Text(T_RankMaster);
-    if (level >= 35) return Text(T_RankExpert);
-    if (level >= 20) return Text(T_RankSkilled);
-    if (level >= 10) return Text(T_RankPractitioner);
-    if (level >= 5) return Text(T_RankApprentice);
-    return Text(T_RankNovice);
-}
-
 const char* EvolutionName(int level) {
     // A keepsake, not a lock: nothing in the trainer depends on the title.
     int index = 0;
@@ -851,6 +841,14 @@ int NextTitleLevel(int level) {
         if (kTitleLevels[step] > level) return kTitleLevels[step];
     }
     return 0;
+}
+
+int TitleCount() {
+    return kTitleCount;
+}
+
+int TitleLevel(int index) {
+    return kTitleLevels[std::max(0, std::min(kTitleCount - 1, index))];
 }
 
 const char* OperationName(Operation operation) {

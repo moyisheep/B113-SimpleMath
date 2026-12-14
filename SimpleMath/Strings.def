@@ -44,14 +44,7 @@ SMM_TEXT(T_ModeSmart, "Smart level", "智能难度")
 SMM_TEXT(T_ModeFixed, "Fixed level", "固定难度")
 SMM_TEXT(T_ModeUnknown, "Training", "训练")
 
-// Rank and level titles
-SMM_TEXT(T_RankNovice, "Novice", "数字新手")
-SMM_TEXT(T_RankApprentice, "Apprentice", "心算学徒")
-SMM_TEXT(T_RankPractitioner, "Practitioner", "速算熟手")
-SMM_TEXT(T_RankSkilled, "Adept", "计算达人")
-SMM_TEXT(T_RankExpert, "Expert", "数字大师")
-SMM_TEXT(T_RankMaster, "Master", "心算宗师")
-SMM_TEXT(T_RankGrandmaster, "Grandmaster", "最强大脑")
+// Level titles
 SMM_TEXT(T_Title01, "First steps", "初露锋芒")
 SMM_TEXT(T_Title02, "In the groove", "渐入佳境")
 SMM_TEXT(T_Title03, "Steady progress", "稳步精进")
@@ -187,6 +180,12 @@ SMM_TEXT(T_NextTitle, "Next title: Lv.%d %s, %d to go", "下一个称号：%d �
 SMM_TEXT(T_AllRewards, "Every title and accent is yours", "全部称号和主题色都已获得")
 
 // Statistics
+SMM_TEXT(T_GrowthTitle, "Growth", "成长")
+SMM_TEXT(T_GrowthXp, "%d / %d XP", "%d / %d 经验")
+SMM_TEXT(T_GrowthEarned, "Today +%d · This week +%d · Total %d XP", "今日 +%d · 本周 +%d · 累计 %d 经验")
+SMM_TEXT(T_GrowthLadder, "Titles ahead", "接下来的称号")
+SMM_TEXT(T_GrowthLadderEnd, "The last title is yours.", "最后一个称号已经到手。")
+SMM_TEXT(T_TitleStep, "Lv.%d %s", "%d 级 %s")
 SMM_TEXT(T_StatsTitle, "Training statistics", "训练统计")
 SMM_TEXT(T_StatsNote, "First try = the first submission of a question. Speed is the median of correct first tries, so one slow answer cannot skew it.", "首答 = 这道题第一次提交。速度取首答答对题的中位数，个别慢题不会拉偏结论。")
 SMM_TEXT(T_TotalAnswered, "Total answered", "累计答题")

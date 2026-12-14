@@ -13,6 +13,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <random>
 
 namespace smm {
 namespace {
@@ -354,6 +355,7 @@ void App::SwitchAccount(long long id) {
     praise_.Clear();
     banner_.Clear();
     bannerSub_.Clear();
+    burst_.Clear();
     ClearAnswer();
     focusAnswer_ = true;
     LoadAccount();
@@ -609,6 +611,21 @@ void App::Render() {
     ImGui::End();
 }
 
+// Confetti thrown up and outwards from both ends of a line of text. The seed
+// makes each burst repeatable: the same level always looks the same.
+void App::Celebrate(const ImVec2& anchor, int count, float speed, float seconds, unsigned int seed) {
+    std::mt19937 random(seed);
+    const std::vector<ImVec4> colors = { palette_.gold, palette_.accent,
+        Mix(palette_.gold, palette_.accent, 0.5f), palette_.correct };
+    const float side = 64.0f * uiScale_;
+    const int half = std::max(1, count / 2);
+    burst_.Clear();
+    burst_.Launch(ImVec2(anchor.x - side, anchor.y), half, -2.36f, 1.2f, speed * 0.45f, speed,
+        colors, random, now_, seconds);
+    burst_.Launch(ImVec2(anchor.x + side, anchor.y), half, -0.79f, 1.2f, speed * 0.45f, speed,
+        colors, random, now_, seconds);
+}
+
 // Shortens `text` to fit `maxWidth`, ending with "..." when it had to be cut.
 std::string App::FitText(ImFont* font, float size, const std::string& text, float maxWidth) {
     if (maxWidth <= 0.0f || TextWidth(font, size, text.c_str()) <= maxWidth) return text;
@@ -632,10 +649,19 @@ void App::RenderHeader(const Layout& layout) {
 
     // Experience hairline: the whole window is the progress bar.
     const float barHeight = 3.0f * s;
-    draw->AddRectFilled(ImVec2(origin.x, top), ImVec2(origin.x + ImGui::GetWindowWidth(), top + barHeight),
-        Rgba(palette_.hairline, 0.8f));
     const float flash = static_cast<float>(now_ - levelFlashAt_);
     const bool flashing = flash >= 0.0f && flash < kLevelFlashSeconds;
+    if (flashing) {
+        // A level up lights the bar: a soft glow under it fades with the flash.
+        const float glow = 1.0f - flash / kLevelFlashSeconds;
+        const ImU32 glowTop = Rgba(palette_.gold, 0.30f * glow);
+        const ImU32 glowBottom = Rgba(palette_.gold, 0.0f);
+        draw->AddRectFilledMultiColor(ImVec2(origin.x, top),
+            ImVec2(origin.x + ImGui::GetWindowWidth(), top + 24.0f * s),
+            glowTop, glowTop, glowBottom, glowBottom);
+    }
+    draw->AddRectFilled(ImVec2(origin.x, top), ImVec2(origin.x + ImGui::GetWindowWidth(), top + barHeight),
+        Rgba(palette_.hairline, 0.8f));
     const ImVec4 fill = flashing ? Mix(palette_.gold, palette_.accent, flash / kLevelFlashSeconds) : palette_.accent;
     draw->AddRectFilled(ImVec2(origin.x, top),
         ImVec2(origin.x + ImGui::GetWindowWidth() * xpFractionShown_, top + barHeight), Rgba(fill));
@@ -1468,14 +1494,18 @@ void App::RenderPractice(const Layout& layout) {
     // the praise for a moment, with a second line saying what the level
     // brought. The stack never climbs into the header.
     const float headingSize = fonts_.heading->FontSize;
+    const float stageTop = origin.y + layout.top;
+    const float bannerY = std::max(contextTop - 58.0f * s - headingSize * 0.62f, stageTop + 20.0f * s);
+    const float praiseY = contextTop - 26.0f * s - headingSize * 0.62f;
+    bannerAnchor_ = ImVec2(centerX, bannerY);
+    praiseAnchor_ = ImVec2(centerX, praiseY);
     if (banner_.Visible(now_)) {
-        const float stageTop = origin.y + layout.top;
-        const float bannerY = std::max(contextTop - 58.0f * s - headingSize * 0.62f, stageTop + 20.0f * s);
         banner_.Draw(draw, now_, centerX, bannerY);
         bannerSub_.Draw(draw, now_, centerX, std::max(bannerY + 34.0f * s, bannerY + 30.0f * s));
     } else {
-        praise_.Draw(draw, now_, centerX, contextTop - 26.0f * s - headingSize * 0.62f);
+        praise_.Draw(draw, now_, centerX, praiseY);
     }
+    burst_.Draw(draw, now_);
 
     const float feedbackY = slotMax.y + 34.0f * s;
     if (feedback_.Visible(now_)) {
@@ -1690,6 +1720,7 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
         if (recordBefore > 0 && streak > recordBefore && streak >= 5) {
             std::snprintf(count, sizeof(count), Text(T_NewRecord), streak);
             praise.push_back({ count, fonts_.heading, headingSize, palette_.gold });
+            Celebrate(praiseAnchor_, 16, 420.0f * s, 1.2f, static_cast<unsigned int>(streak) * 2654435761u);
         } else if (IsStreakMilestone(streak)) {
             std::snprintf(count, sizeof(count), "%d", streak);
             praise.push_back({ Text(T_StreakPrefix), fonts_.heading, headingSize, palette_.ink });
@@ -1750,6 +1781,11 @@ void App::SubmitCurrentAnswer(bool autoJudged) {
             // The bigger news takes the place of the praise for a moment.
             praise_.Clear();
             levelFlashAt_ = now_;
+            // A level that brings a title or a colour, or ends a five, is a
+            // bigger occasion than an ordinary one.
+            const bool special = milestone || newTitle || accent >= 0;
+            Celebrate(bannerAnchor_, special ? 64 : 36, (special ? 760.0f : 620.0f) * s,
+                special ? 2.2f : 1.7f, static_cast<unsigned int>(levelAfter) * 40503u + streak);
             // The bar starts full and gold, then drains to where the new level
             // begins.
             xpFractionShown_ = 1.0f;
@@ -2041,6 +2077,7 @@ void App::SetLanguage(Language language) {
     praise_.Clear();
     banner_.Clear();
     bannerSub_.Clear();
+    burst_.Clear();
     toast_.clear();
 }
 
@@ -2136,6 +2173,99 @@ void App::RenderStatistics(const Layout& layout) {
     ImGui::PopFont();
     ImGui::TextDisabled("%s", Text(T_StatsNote));
     ImGui::Dummy(ImVec2(0.0f, 6.0f * s));
+    const ImVec2 cardPadding(26.0f * s, 21.0f * s);
+
+    // Growth: where the level stands, how far the next one is, and the titles
+    // still ahead. The same numbers the practice page shows in one line.
+    {
+        const float headingSize = fonts_.heading->FontSize;
+        const float bodySize = ImGui::GetFont()->FontSize;
+        const float headingLine = headingSize * 1.36f;
+        const float bodyLine = bodySize * 1.36f;
+        const float barHeight = 8.0f * s;
+        const float chipHeight = 28.0f * s;
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, palette_.surface);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, cardPadding);
+        ImGui::BeginChild("Growth", ImVec2(width, (headingLine + barHeight + bodyLine + bodySize + chipHeight
+            + 44.0f * s + cardPadding.y * 2.0f)),
+            ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        const ImVec2 top = ImGui::GetCursorScreenPos();
+        const float inner = ImGui::GetContentRegionAvail().x;
+        char levelText[32];
+        std::snprintf(levelText, sizeof(levelText), Text(T_LevelFormat), level_.level);
+        draw->AddText(fonts_.heading, headingSize, top, Rgba(palette_.accent), levelText);
+        draw->AddText(fonts_.heading, headingSize,
+            ImVec2(top.x + TextWidth(fonts_.heading, headingSize, levelText) + 14.0f * s, top.y),
+            Rgba(palette_.ink), EvolutionName(level_.level));
+        const bool capped = level_.XpNeeded() <= 0;
+        char numbers[64];
+        if (capped) {
+            std::snprintf(numbers, sizeof(numbers), "%s", Text(T_FooterMaxLevel));
+        } else {
+            std::snprintf(numbers, sizeof(numbers), Text(T_GrowthXp), level_.XpInLevel(), level_.XpNeeded());
+        }
+        DrawRight(draw, fonts_.body, bodySize, top.x + inner, top.y + (headingLine - bodyLine) * 0.5f,
+            Rgba(palette_.inkSoft), numbers);
+
+        const float barTop = top.y + headingLine + 12.0f * s;
+        draw->AddRectFilled(ImVec2(top.x, barTop), ImVec2(top.x + inner, barTop + barHeight),
+            Rgba(WithAlpha(palette_.accent, 0.14f)), barHeight * 0.5f);
+        if (level_.Fraction() > 0.0f) {
+            draw->AddRectFilled(ImVec2(top.x, barTop),
+                ImVec2(top.x + std::max(inner * level_.Fraction(), barHeight), barTop + barHeight),
+                Rgba(palette_.accent), barHeight * 0.5f);
+        }
+
+        const float lineTop = barTop + barHeight + 12.0f * s;
+        char toNext[64];
+        if (capped) {
+            toNext[0] = '\0';
+        } else {
+            std::snprintf(toNext, sizeof(toNext), Text(T_FooterToNext), level_.XpNeeded());
+        }
+        int weekXp = 0;
+        for (const DailyStat& day : statistics_.week) weekXp += day.xp;
+        const int todayXp = statistics_.week.empty() ? 0 : statistics_.week.back().xp;
+        char earned[96];
+        std::snprintf(earned, sizeof(earned), Text(T_GrowthEarned), todayXp, weekXp, level_.totalXp);
+        if (toNext[0] != '\0') {
+            draw->AddText(fonts_.body, bodySize, ImVec2(top.x, lineTop), Rgba(palette_.muted), toNext);
+        }
+        DrawRight(draw, fonts_.body, bodySize, top.x + inner, lineTop, Rgba(palette_.muted), earned);
+
+        const float ladderTop = lineTop + bodyLine + 12.0f * s;
+        ImGui::SetCursorScreenPos(ImVec2(top.x, ladderTop));
+        ImGui::TextDisabled("%s", Text(T_GrowthLadder));
+        int step = 0;
+        while (step < TitleCount() && TitleLevel(step) <= level_.level) ++step;
+        if (step >= TitleCount()) {
+            ImGui::SameLine(0.0f, 10.0f * s);
+            ImGui::TextDisabled("%s", Text(T_GrowthLadderEnd));
+        } else {
+            const float labelWidth = TextWidth(fonts_.body, bodySize, Text(T_GrowthLadder));
+            const float flowLeft = ImGui::GetCursorPosX() + labelWidth + 12.0f * s;
+            const float flowRight = ImGui::GetCursorPosX() + inner;
+            ChipFlow flow;
+            flow.Begin(palette_, flowLeft, flowRight, ImGui::GetCursorPosY() - 4.0f * s, chipHeight, 8.0f * s);
+            // As many upcoming titles as fit on the one row the card has for them.
+            float used = 0.0f;
+            for (int ahead = 0; step + ahead < TitleCount() && ahead < 3; ++ahead) {
+                const int titleLevel = TitleLevel(step + ahead);
+                char label[64];
+                std::snprintf(label, sizeof(label), Text(T_TitleStep), titleLevel, EvolutionName(titleLevel));
+                const float chipWidth = std::max(TextWidth(fonts_.body, bodySize, label) + 26.0f * chipHeight / 34.0f,
+                    42.0f * chipHeight / 34.0f);
+                if (ahead > 0 && used + chipWidth > flowRight - flowLeft) break;
+                flow.Chip("ladder", label, ahead == 0, ahead > 0);
+                used += chipWidth + 8.0f * s;
+            }
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+    }
+    ImGui::Dummy(ImVec2(0.0f, 14.0f * s));
 
     struct Tile {
         const char* label;
@@ -2184,8 +2314,7 @@ void App::RenderStatistics(const Layout& layout) {
 
     const float tileGap = 14.0f * s;
     const float tileWidth = (width - tileGap * 3.0f) / 4.0f;
-    const float tileHeight = 146.0f * s;
-    const ImVec2 cardPadding(26.0f * s, 21.0f * s);
+    const float tileHeight = 132.0f * s;
     for (int index = 0; index < 4; ++index) {
         if (index > 0) ImGui::SameLine(0.0f, tileGap);
         ImGui::PushStyleColor(ImGuiCol_ChildBg, palette_.surface);

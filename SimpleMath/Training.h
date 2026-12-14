@@ -252,10 +252,12 @@ int LadderDigits(int difficulty);
 double CarryBias(int difficulty);
 int MaxDigits(Operation operation);
 int DifficultyForDigits(int digits);
-const char* RankName(int level);
 const char* EvolutionName(int level);
 // The level at which the title next changes; 0 when the ladder is complete.
 int NextTitleLevel(int level);
+// The whole title ladder, in order: how many steps it has, and the level of each.
+int TitleCount();
+int TitleLevel(int index);
 const char* OperationName(Operation operation);
 const char* OperationSymbol(Operation operation);
 const char* OperationKey(Operation operation);

@@ -284,13 +284,13 @@ void TestTopics() {
 void TestProgression() {
     Check(smm::XpForLevel(1) == 0 && smm::XpForLevel(2) == 100 && smm::XpForLevel(3) == 240,
         "等级经验门槛错误");
-    Check(smm::XpForLevel(10) == 2340 && smm::XpForLevel(20) == 8740 && smm::XpForLevel(100) == 203940,
+    Check(smm::XpForLevel(10) == 2340 && smm::XpForLevel(20) == 8740 && smm::XpForLevel(50) == 51940,
         "长期等级门槛错误");
-    Check(smm::XpForLevel(150) == 455940 && smm::XpForLevel(151) == 461940 && smm::XpForLevel(200) == 755940
-        && smm::XpForLevel(999) == 5549940, "恒定节奏的等级门槛错误");
-    // From level 150 on every level costs the same: the pace never slows down.
-    for (int level = 150; level < 999; ++level) {
-        Check(smm::XpForLevel(level + 1) - smm::XpForLevel(level) == 6000, "150 级以后每级所需应恒定");
+    Check(smm::XpForLevel(74) == 112420 && smm::XpForLevel(75) == 115420 && smm::XpForLevel(100) == 190420
+        && smm::XpForLevel(200) == 490420 && smm::XpForLevel(999) == 2887420, "恒定节奏的等级门槛错误");
+    // From level 74 on every level costs the same: the pace never slows down.
+    for (int level = 74; level < 999; ++level) {
+        Check(smm::XpForLevel(level + 1) - smm::XpForLevel(level) == 3000, "74 级以后每级所需应恒定");
     }
     Check(smm::GetLevelInfo(0).level == 1 && smm::GetLevelInfo(99).level == 1, "零经验应为一级");
     Check(smm::GetLevelInfo(100).level == 2 && smm::GetLevelInfo(239).level == 2
@@ -312,6 +312,11 @@ void TestProgression() {
     // The ladder never runs dry before the last level.
     for (int level = 1; level < 999; ++level) {
         Check(smm::NextTitleLevel(level) > level, "满级之前应始终有下一个称号");
+    }
+    Check(smm::TitleCount() == 28 && smm::TitleLevel(0) == 1 && smm::TitleLevel(1) == 5
+        && smm::TitleLevel(smm::TitleCount() - 1) == 999, "称号阶梯错误");
+    for (int step = 1; step < smm::TitleCount(); ++step) {
+        Check(smm::TitleLevel(step) > smm::TitleLevel(step - 1), "称号阶梯应逐级升高");
     }
     smm::SetLanguage(smm::Language::English);
     Check(std::string(smm::EvolutionName(1)) == "First steps", "英文等级称谓错误");

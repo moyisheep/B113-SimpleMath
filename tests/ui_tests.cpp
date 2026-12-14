@@ -563,6 +563,7 @@ void RunChecks(Harness& h) {
         h.Type(app.TestQuestion().AnswerText());
     }
     Check(app.TestBannerVisible(), "reaching the next level must be announced");
+    Check(app.TestBurstVisible(), "reaching the next level must be celebrated");
     Check(app.TestLevel() == 2, "the level must have risen");
     h.Wait(0.2);
     h.Shot("05a-level-up-pulse");
@@ -570,6 +571,8 @@ void RunChecks(Harness& h) {
     h.Shot("05-level-up");
     h.Wait(0.6);
     h.Shot("06-unlock");
+    h.Wait(2.2);
+    Check(!app.TestBurstVisible(), "the celebration must end by itself");
 
     Trace("enter");
     // Enter mode: nothing is judged before Enter, and Enter keeps the field active.
